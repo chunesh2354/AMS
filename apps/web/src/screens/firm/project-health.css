@@ -52,6 +52,8 @@
 .ph-fee__seg { position: absolute; top: 0; bottom: 0; left: 0; }
 .ph-fee__billed { background: var(--neutral); }
 .ph-fee__coll { background: var(--ink-body); }
+/* Billed before Practice: settled outside Practice, so it sits beside collected, never in the billed-and-unpaid part. */
+.ph-fee__open { background: var(--ink-3); }
 
 .ph-how { border: 1px solid var(--line); border-top: 1px solid var(--rule); }
 .ph-how__h {

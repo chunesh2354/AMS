@@ -55,15 +55,19 @@ function FeeCell({ r }: { r: HealthRow }) {
   if (isRestricted(r.fee)) return <div className="ph-num" role="cell"><Locked sub="billing and finance" /></div>;
   const f = feeShares(r.fee);
   if (!f || f.authorized <= 0) return <div className="ph-num" role="cell"><span>No fee authorized</span><span className="ph-num__s">{f && f.billed > 0 ? `${compactINR(f.billed)} billed` : 'nothing billed yet'}</span></div>;
-  const unpaid = f.billed - f.collected;
+  // Fees billed before Practice (moving in) are never read as unpaid: their collection is not tracked here.
+  const { unpaid } = f;
+  const tail = unpaid > 0 ? `, ${compactINR(unpaid)} unpaid` : f.billed - f.opening > 0 ? ', all paid' : '';
+  const before = f.opening > 0 ? `, ${compactINR(f.opening)} before Practice` : '';
   return (
     <div className="ph-num" role="cell">
       <span>{compactINR(f.collected)} collected</span>
-      <div className="ph-fee" role="img" aria-label={`Fee authorized ${compactINR(f.authorized)}, billed ${compactINR(f.billed)}, collected ${compactINR(f.collected)}`}>
+      <div className="ph-fee" role="img" aria-label={`Fee authorized ${compactINR(f.authorized)}, billed ${compactINR(f.billed)}${f.opening > 0 ? ` (${compactINR(f.opening)} before Practice)` : ''}, collected ${compactINR(f.collected)}`}>
         <span className="ph-fee__seg ph-fee__billed" style={{ width: `${f.billedPct}%` }} />
         <span className="ph-fee__seg ph-fee__coll" style={{ width: `${f.collectedPct}%` }} />
+        {f.openingPct > 0 && <span className="ph-fee__seg ph-fee__open" style={{ left: `${f.collectedPct}%`, width: `${f.openingPct}%` }} />}
       </div>
-      <span className="ph-num__s">{compactINR(f.billed)} billed of {compactINR(f.authorized)}{unpaid > 0 ? `, ${compactINR(unpaid)} unpaid` : f.billed > 0 ? ', all paid' : ''}</span>
+      <span className="ph-num__s">{compactINR(f.billed)} billed of {compactINR(f.authorized)}{before}{tail}</span>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { addDays, OVER_DAY_HOURS, transition, weekStart } from '@ams/domain';
 import { ApiError, conflict, notFound, rethrowTransition, ruleError } from '../../http/errors';
 import { audit } from '../../audit/audit';
+import { authorize } from '../../auth/authorize';
 import { hours, list } from '../../http/responses';
 import { isoDate, isUuid, required, uuidParam } from '../../http/validation';
 import { notify } from '../../audit/notify';
@@ -40,10 +41,32 @@ export function localDate(timeZone: string, at: Date = new Date()): string {
     return at.toISOString().slice(0, 10);
   }
 }
-async function firmToday(tx: Tx, at: Date = new Date()) {
+/** Today (or the day of `at`) in the studio's timezone. RLS scopes `firm` to the caller's firm. */
+export async function firmToday(tx: Tx, at: Date = new Date()) {
   const tz = (await tx.query('select timezone from firm')).rows[0]?.timezone as string | undefined;
   return localDate(tz || 'Asia/Kolkata', at);
 }
+
+/**
+ * Every entry of one piece of work's correction chain (the original and each correction of it), locked when `lock`.
+ * countsInChain() says which still count: live entries, and billed ones even once Amended (their hours were invoiced).
+ */
+async function correctionChain(tx: Tx, id: string, personId: string, lock = false) {
+  const ids = (await tx.query(
+    `with recursive up as (
+       select id, corrected_from_id from time_entry where id = $1
+       union select t.id, t.corrected_from_id from time_entry t join up on t.id = up.corrected_from_id
+     ), down as (
+       select t.* from time_entry t where t.id = (select id from up where corrected_from_id is null)
+       union select t.* from time_entry t join down on t.corrected_from_id = down.id
+     ) select id from down where person_id = $2`, [id, personId],
+  )).rows.map((r) => r.id as string);
+  return (await tx.query(`select id, duration_hours, approval_state, billing_state from time_entry where id = any($1::uuid[])${lock ? ' for update' : ''}`, [ids])).rows as { id: string; duration_hours: string; approval_state: string; billing_state: string }[];
+}
+const countsInChain = (c: { approval_state: string; billing_state: string }) => c.approval_state !== 'Amended' || c.billing_state === 'Billed';
+/** The hours the work now stands at: what a correction's "corrected total" is measured against. */
+const chainTotal = (chain: { duration_hours: string; approval_state: string; billing_state: string }[]) =>
+  chain.reduce((s, c) => s + (countsInChain(c) ? Number(c.duration_hours) : 0), 0);
 
 /**
  * Fee component: the phase's only one, else the main non-hourly one (decision in docs/decisions.md). An explicit one
@@ -194,10 +217,18 @@ export function timeRoutes({ get, post, put, del }: Api) {
       };
       const d = Math.round((Date.parse(e.service_date) - Date.parse(start)) / 86400000);
       line.hours[d] += Number(e.duration_hours);
-      line.entries.push({ id: e.id, service_date: e.service_date, duration_hours: hours(e.duration_hours), approval_state: e.approval_state, billing_state: e.billing_state });
+      line.entries.push({ id: e.id, service_date: e.service_date, duration_hours: hours(e.duration_hours), approval_state: e.approval_state, billing_state: e.billing_state, total_hours: null as string | null });
       line.states.add(e.approval_state);
       if (e.return_reason) line.reason = e.return_reason;
       lines.set(key, line);
+    }
+    // Only Approved entries can be corrected. Their total_hours is what the work stands at across its correction chain
+    // (a billed original still counts once Amended), which is what Request correction's "corrected total" replaces.
+    // One transaction client: the queries run one after another.
+    for (const line of lines.values()) {
+      for (const en of line.entries) {
+        if (en.approval_state === 'Approved') en.total_hours = hours(chainTotal(await correctionChain(tx, en.id, actor.id)));
+      }
     }
     const out = [...lines.values()].map(({ states, ...l }) => {
       const s = [...(states as Set<string>)];
@@ -209,6 +240,26 @@ export function timeRoutes({ get, post, put, del }: Api) {
       period_start: start, period_end: end, timesheet_id: ts?.id ?? null, status: ts?.status ?? 'Open', lines: out, day_totals: dayTotals,
       flags: dayTotals.flatMap((h, i) => (h > OVER_DAY_HOURS ? [{ code: 'over_12h_day', date: addDays(start, i), hours: h.toFixed(2) }] : [])),
     };
+  });
+
+  /**
+   * The projects and phases the caller can log time (or start a timer) on, for the Log time picker: the rule classify()
+   * applies (on the team, the PM or the principal) and assertOpenForTime() (not Archived, phase not Cancelled). A
+   * principal or finance user who can see every project is offered only the ones they can actually log on.
+   */
+  get('/me/time/options', async ({ tx, actor, req }) => {
+    authorize(actor, 'time.enter', { ownerId: actor.id });
+    const projects = (await tx.query(
+      `select p.id, p.code, p.name from project p
+        where p.status <> 'Archived' and (p.id = any($1::uuid[]) or p.pm_id = $2 or p.principal_id = $2) order by p.code`, [actor.memberProjects, actor.id],
+    )).rows;
+    const phases = (await tx.query(
+      `select id, project_id, code, name from phase where project_id = any($1::uuid[]) and status <> 'Cancelled' order by sort_order, code`, [projects.map((p) => p.id)],
+    )).rows;
+    const out = projects
+      .map((p) => ({ id: p.id, code: p.code, name: p.name, phases: phases.filter((ph) => ph.project_id === p.id).map((ph) => ({ id: ph.id, code: ph.code, name: ph.name })) }))
+      .filter((p) => p.phases.length > 0);
+    return list(req, out);
   });
 
   post('/time-entries', async ({ tx, actor, firmId, body }) => {
@@ -364,23 +415,13 @@ export function timeRoutes({ get, post, put, del }: Api) {
     if (e.billing_state === 'Reserved') throw conflict('RESERVED_IN_DRAFT', 'This entry is in a live billing draft. Reject the draft before correcting it.');
     const next = Number(body.duration_hours);
     if (!Number.isFinite(next) || next < 0) throw new ApiError(400, 'VALIDATION', 'Corrected hours must be zero or more.', [{ field: 'duration_hours', code: 'range' }]);
-    const chainIds = (await tx.query(
-      `with recursive up as (
-         select id, corrected_from_id from time_entry where id = $1
-         union select t.id, t.corrected_from_id from time_entry t join up on t.id = up.corrected_from_id
-       ), down as (
-         select t.* from time_entry t where t.id = (select id from up where corrected_from_id is null)
-         union select t.* from time_entry t join down on t.corrected_from_id = down.id
-       ) select id from down where person_id = $2`, [id, actor.id],
-    )).rows.map((r) => r.id as string);
-    const chain = (await tx.query('select id, duration_hours, approval_state, billing_state from time_entry where id = any($1::uuid[]) for update', [chainIds])).rows;
+    const chain = await correctionChain(tx, id, actor.id, true);
     if (chain.some((c) => c.billing_state === 'Reserved')) throw conflict('RESERVED_IN_DRAFT', 'Part of this work is in a live billing draft. Reject the draft before correcting it.');
-    const counts = (c: { approval_state: string; billing_state: string }) => c.approval_state !== 'Amended' || c.billing_state === 'Billed';
     const anyBilled = chain.some((c) => c.billing_state === 'Billed');
     // What still counts once this entry is Amended: billed entries keep counting, an unbilled one stops.
-    const after = chain.reduce((s, c) => s + (counts(c) && !(c.id === id && c.billing_state !== 'Billed') ? Number(c.duration_hours) : 0), 0);
+    const after = chain.reduce((s, c) => s + (countsInChain(c) && !(c.id === id && c.billing_state !== 'Billed') ? Number(c.duration_hours) : 0), 0);
     if (!anyBilled && !(next > 0)) throw ruleError('F10', 'Corrected hours must be above zero.');
-    const current = chain.reduce((s, c) => s + (counts(c) ? Number(c.duration_hours) : 0), 0);
+    const current = chainTotal(chain);
     const newDuration = Number((next - after).toFixed(2));
     if (Math.abs(next - current) < 0.005) throw ruleError('F10', 'The corrected hours are the same as the hours already recorded.');
     if (newDuration === 0) {

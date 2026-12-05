@@ -3,8 +3,10 @@
  * Cost rates are fenced by the server: anyone without rates.cost.view receives {restricted:true}.
  */
 import { apiFetch, type ListResponse, type LiveMoney, type Restricted } from '../live';
+import type { DetailsPatch } from './details';
 
-export type Client = { id: string; name: string };
+/** gstin and state: the client's tax details (GET /clients carries them for the create wizard). */
+export type Client = { id: string; name: string; gstin?: string | null; state?: string | null };
 export type DirectoryPerson = { id: string; ref_code: string; name: string; job_title: string | null; manager_id: string | null; employment_state: string; login_state: string };
 
 export const listClients = async (): Promise<Client[]> => (await apiFetch<ListResponse<Client>>('/clients')).data;
@@ -39,6 +41,8 @@ export type WizardProject = {
   code: string; name: string; client_id: string; pm_id: string; principal_id?: string; billing_method: FeeBasis;
   contracted_amount?: number; fee_percent?: number; cap_amount?: number;
   phases: WizardPhase[]; members: { person_id: string; role: ProjectRole }[];
+  /** Optional site, area and client details (PUT /projects/:code/details keys); left out when none are filled in. */
+  details?: DetailsPatch;
 };
 export const createWizardProject = (body: WizardProject) =>
   apiFetch<{ id: string; code: string; principal_id: string | null; audit_event_id: string }>('/projects', { method: 'POST', body });

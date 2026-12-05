@@ -43,7 +43,8 @@ function api(url: string): Reply {
     } };
   }
   if (url.endsWith('/me/time/cell')) return { status: 200, body: { ok: true } };
-  if (url.endsWith('/projects')) return list([{ id: 'prj', code: 'LV-77', name: 'Harbour Pavilion', phases: [{ id: 'ph-b', name: 'Massing studies' }, { id: 'ph-c', name: 'Concept' }] }]);
+  // The picker reads GET /me/time/options (only projects the person can log on).
+  if (url.endsWith('/me/time/options')) return list([{ id: 'prj', code: 'LV-77', name: 'Harbour Pavilion', phases: [{ id: 'ph-b', name: 'Massing studies' }, { id: 'ph-c', name: 'Concept' }] }]);
   if (url.endsWith('/internal-categories')) return list([{ id: 'cat1', key: 'admin', name: 'Admin' }]);
   if (url.endsWith('/projects/LV-77/tasks')) return list([TASK('t1', 'Sun path study'), TASK('t2', 'Concept sketches', 'ph-c'), TASK('t3', 'Finished thing', 'ph-b', 'Done')], { can_plan: false });
   if (url.endsWith('/time-entries')) return { status: 200, body: { id: 'te1', approval_state: 'Draft', task_id: 't1' } };

@@ -21,6 +21,7 @@ export const CONNECTED_ROUTES = [
   '/firm/projects/:id/tasks',
   '/firm/projects/:id/staffing',
   '/firm/projects/:id/timeline',
+  '/firm/projects/:id/statutory',
   '/firm/workload',
   '/firm/calendar',
   '/firm/approvals',
@@ -34,6 +35,7 @@ export const CONNECTED_ROUTES = [
   '/firm/settings/accounts',
   '/firm/settings/rates',
   '/firm/settings/calendars',
+  '/firm/settings/templates',
   '/firm/people',
   '/firm/people/:id',
 ] as const;

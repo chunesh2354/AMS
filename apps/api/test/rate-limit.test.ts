@@ -6,7 +6,7 @@ import { buildApp } from '../src/app';
 import { limitBucket } from '../src/http/rate-limit';
 import { freshApp, type Fresh } from './helpers';
 
-const PORT = 54331;
+const PORT = Number(process.env.AMS_TEST_PG_PORT ?? 54331);
 
 async function freshDb() {
   const name = `t_${randomUUID().replace(/-/g, '').slice(0, 16)}`;

@@ -11,7 +11,7 @@ import { scrubText, serializeErr } from '../src/http/logging';
 import { accountKey, WindowCounter } from '../src/http/rate-limit';
 import { freshApp, type Fresh } from './helpers';
 
-const PORT = 54331;
+const PORT = Number(process.env.AMS_TEST_PG_PORT ?? 54331);
 const MIGRATION_005 = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../packages/db/migrations/005_firm_setup.sql');
 
 async function freshDbName() {

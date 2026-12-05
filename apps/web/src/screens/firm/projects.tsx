@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { FolderKanban } from 'lucide-react';
 import { getPeople, getProjects, personName, type ProjectView } from '../../api';
 import { CreateProjectSheet } from './create-project-sheet';
+import { ImportProjectsSheet } from './import-projects-sheet';
 import { ProjectHealthView } from './project-health';
 import { StudioTimelineView } from './project/timeline-studio';
 import { useResource } from '../../api/useResource';
@@ -44,6 +45,8 @@ export function ProjectsScreen() {
   // Only someone the server lets create projects sees the button: anyone else got a sheet that could never load.
   const mayCreate = canCreateProjects(viewer);
   const [creating, setCreating] = useState(mayCreate && params.get('new') === '1');
+  // Moving in: bring running projects in from a CSV file (live only; the server checks projects.create too).
+  const [importing, setImporting] = useState(false);
   const people = useResource(getPeople, []);
   const { state, data, retry } = useResource<ProjectRow[]>(() => (isLive ? getLiveProjectRows() : getProjects(viewer)), [viewer.id]);
   const projects = useMemo(() => data ?? [], [data]);
@@ -84,6 +87,7 @@ export function ProjectsScreen() {
         title="Projects"
         meta={state !== 'loading' && <span className="t-numeric ink-2">{projects.length} projects</span>}
         primaryAction={mayCreate ? <Button variant="primary" onClick={() => setCreating(true)}>Create project</Button> : undefined}
+        secondaryActions={isLive && mayCreate ? <Button onClick={() => setImporting(true)}>Import projects</Button> : undefined}
       />
       <div><Segmented label="View" options={VIEWS} value={view} onChange={setView} /></div>
       {view === 'list' && (
@@ -99,6 +103,7 @@ export function ProjectsScreen() {
       {view === 'timeline' && <StudioTimelineView />}
       {view === 'health' && <ProjectHealthView />}
       <CreateProjectSheet open={creating} onClose={() => setCreating(false)} people={people.data ?? []} />
+      {isLive && mayCreate && <ImportProjectsSheet open={importing} onClose={() => setImporting(false)} onImported={retry} />}
     </>
   );
 }

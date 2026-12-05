@@ -110,6 +110,8 @@ export const removeProjectMember = (code: string, personId: string) =>
 export type FeePlanPhase = {
   phase_id: string; code: string; name: string; component: string | null; billing_method: string | null; fee: LiveMoney | Restricted; fixed: boolean;
   authorized_percent: number; authorizations: { id: string; cumulative_percent: number; note: string | null; authorized_at: string; authorized_by: string | null }[];
+  /** Moving in: fees invoiced on the phase before Practice. Absent from an older server. */
+  opening_billed?: LiveMoney | Restricted;
 };
 export type FeePlanMilestone = { id: string; label: string; amount: LiveMoney | Restricted; status: string; phase_id: string | null; phase: string | null; billing_method: string };
 export type FeePlan = {

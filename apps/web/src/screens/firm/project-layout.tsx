@@ -13,7 +13,7 @@ import { PageHeader } from '../../ui/PageHeader';
 import { StatusChip } from '../../ui/StatusChip';
 import { ProjectStatusMenu } from './project-status';
 
-const TABS = ['phases', 'tasks', 'timeline', 'staffing', 'time', 'costs', 'billing', 'changes', 'files', 'activity'];
+const TABS = ['phases', 'tasks', 'timeline', 'statutory', 'staffing', 'time', 'costs', 'billing', 'changes', 'files', 'activity'];
 
 export function ProjectLayout() {
   const { id = '' } = useParams();
@@ -52,7 +52,7 @@ export function ProjectLayout() {
       />
       {p?.status === 'On hold' && (
         <InlineAlert variant="info" title={`${p.code} is on hold`}>
-          {holdReason ? `${holdReason.trim().replace(/\.+$/, '')}. ` : ''}Allocations are retained until the hold is lifted.
+          {holdReason ? `${holdReason.trim().replace(/\.+$/, '')}. ` : ''}Allocations are retained until the hold is lifted, unless their future bookings were released.
         </InlineAlert>
       )}
       {p?.status === 'Archived' && <InlineAlert variant="info" title={`${p.code} is archived`}>It takes no new time. Restore it before changing it.</InlineAlert>}

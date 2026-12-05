@@ -10,6 +10,8 @@ export type ApiPhase = {
   /** Null when the phase has no hours budget. */
   budget_hours: Hours | null; actual_hours: Hours; etc_hours: Hours; forecast_hours: Hours;
   delivery_progress_pct: number; fee: LiveMoney | Restricted; status: string;
+  /** Moving in: hours spent and fees invoiced before Practice (actual_hours already includes opening_hours). Absent from an older server. */
+  opening_hours?: Hours; opening_billed?: LiveMoney | Restricted;
 };
 
 /** What the viewer may do to this project, decided by the server. */
@@ -25,6 +27,8 @@ export type ApiProject = {
   phases: ApiPhase[];
   /** Absent from an older server: then nothing is offered. */
   permissions?: ProjectPermissions;
+  /** Moving in: the date the opening balances were taken, and whether this viewer may set them. */
+  opening?: { as_of: string | null; editable: boolean };
 };
 
 /**
@@ -45,12 +49,12 @@ export const PROJECT_STATUSES = ['Draft', 'Active', 'On hold', 'Delivery complet
  * A live phase: the shared Phase shape plus what the edit sheet needs.
  * start and end stay '' when unset (the shared shape); owner and budgetHours keep the server's null.
  */
-export type LivePhase = Phase & { code: string; owner: Ref | null; budgetHours: number | null };
+export type LivePhase = Phase & { code: string; owner: Ref | null; budgetHours: number | null; openingHours?: number; openingBilled?: number };
 
 /** Live extras the mock ProjectView has no slot for. Tasks, conflicts and milestones are not in the core path. */
 export type LiveProjectView = Omit<ProjectView, 'phases'> & {
   phases: LivePhase[];
-  live: { id: string; pm: Ref | null; contributionMissing: string[]; holdReason: string | null; permissions: ProjectPermissions };
+  live: { id: string; pm: Ref | null; contributionMissing: string[]; holdReason: string | null; permissions: ProjectPermissions; opening?: { asOf: string | null; editable: boolean } };
 };
 
 const NO_PERMISSIONS: ProjectPermissions = { edit_phases: false, change_status: false, archive: false };
@@ -71,6 +75,8 @@ export function mapPhase(x: ApiPhase): LivePhase {
     id: x.id, code: x.code, name: x.name, start: x.start_date ?? '', end: x.end_date ?? '', ownerId: x.owner?.ref_code ?? '', owner: x.owner ?? null,
     budget: budgetHours ?? 0, budgetHours, actual: num(x.actual_hours), etc: num(x.etc_hours), delivery: Number(x.delivery_progress_pct),
     fee: rupees(x.fee) ?? NaN, status: x.status as Status,
+    // A fenced opening billed reads NaN (Restricted), never zero; an older server that sends none reads 0.
+    openingHours: hoursOf(x.opening_hours as never) ?? 0, openingBilled: x.opening_billed == null ? 0 : rupees(x.opening_billed) ?? NaN,
   };
 }
 
@@ -99,7 +105,7 @@ export function mapProject(p: ApiProject): LiveProjectView {
     contribution: contribution.value,
     openTasks: NaN, blockedTasks: NaN, conflicts: NaN, nextMilestone: '',
     phases: p.phases.map(mapPhase),
-    live: { id: p.id, pm: p.pm ?? null, contributionMissing: contribution.missing, holdReason: p.hold_reason, permissions: p.permissions ?? NO_PERMISSIONS },
+    live: { id: p.id, pm: p.pm ?? null, contributionMissing: contribution.missing, holdReason: p.hold_reason, permissions: p.permissions ?? NO_PERMISSIONS, opening: { asOf: p.opening?.as_of ?? null, editable: !!p.opening?.editable } },
   };
 }
 
@@ -118,11 +124,23 @@ export const isLiveProject = (p: ProjectView | LiveProjectView | null | undefine
 
 export type ProjectStatusTarget = 'Active' | 'On hold' | 'Delivery complete' | 'Archived';
 /** PUT /projects/:code/status. A reason is required for On hold and Archived, and sent only for those. */
-export const setProjectStatus = (code: string, input: { status: ProjectStatusTarget; reason?: string }) =>
-  apiFetch<{ status: string; hold_reason: string | null; audit_event_id: string }>(`/projects/${encodeURIComponent(code)}/status`, {
+export const setProjectStatus = (code: string, input: { status: ProjectStatusTarget; reason?: string; releaseBookings?: boolean }) =>
+  apiFetch<{ status: string; hold_reason: string | null; audit_event_id: string; released?: ReleasedBookings }>(`/projects/${encodeURIComponent(code)}/status`, {
     method: 'PUT',
-    body: input.status === 'On hold' || input.status === 'Archived' ? { status: input.status, reason: input.reason ?? '' } : { status: input.status },
+    body: input.status === 'On hold' || input.status === 'Archived'
+      ? { status: input.status, reason: input.reason ?? '', ...(input.releaseBookings ? { release_bookings: true } : {}) }
+      : { status: input.status },
   });
+
+/** What a release removed: the project's bookings from the studio's next Monday on, in both plans. */
+export type ReleasedBookings = { from_week: string; hours: Hours; allocations: number; people: number; plan_revision_no: number | null };
+/** GET /projects/:code/future-bookings: what release_bookings would remove now (planners of the project only). */
+export type FutureBookings = {
+  project: { id: string; code: string; status: string };
+  from_week: string; hours: Hours; allocations: number;
+  people: { id: string; ref_code: string; name: string; hours: Hours }[];
+};
+export const getFutureBookings = (code: string) => apiFetch<FutureBookings>(`/projects/${encodeURIComponent(code)}/future-bookings`);
 
 /** One move in the project status menu. */
 export type StatusMove = { label: string; to: ProjectStatusTarget; needsReason: boolean };

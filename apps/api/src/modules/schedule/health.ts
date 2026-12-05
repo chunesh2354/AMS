@@ -100,7 +100,8 @@ export function healthRoutes({ get }: Api) {
     const firmTarget = Number((await tx.query('select margin_target_pct from firm')).rows[0]?.margin_target_pct ?? 20);
     const rows = (await tx.query(
       `select p.id, p.code, p.name, p.status, p.hold_reason, p.margin_target_pct, c.name as client, pm.id as pm_id, pm.ref_code as pm_ref, pm.name as pm_name,
-         exists (select 1 from phase ph where ph.project_id = p.id and ph.opening_actual_hours > 0) as has_opening
+         exists (select 1 from phase ph where ph.project_id = p.id and ph.opening_actual_hours > 0) as has_opening,
+         exists (select 1 from phase ph where ph.project_id = p.id and ph.opening_billed > 0) as has_opening_billed
        from project p join client c on c.id = p.client_id join person pm on pm.id = p.pm_id
        where p.status <> 'Archived' and ($1::uuid[] is null or p.id = any($1)) order by p.code`, [scope],
     )).rows;
@@ -118,7 +119,7 @@ async function healthRow(tx: Parameters<typeof entitlementOf>[0], actor: Actor, 
   const authorized = toPaise(ent.entitled!.amount);
   const contribution = authorized - labour.total;
   const marginPct = authorized > 0 ? (contribution / authorized) * 100 : null;
-  const missing = [...labour.missing, ...(p.has_opening ? ['Imported opening hours have no stored cost'] : []), ...(authorized > 0 ? [] : ['No fee authorized yet'])];
+  const missing = [...labour.missing, ...(p.has_opening ? ['Imported opening hours have no stored cost'] : p.has_opening_billed ? ['Fees billed before Practice have no stored labour cost'] : []), ...(authorized > 0 ? [] : ['No fee authorized yet'])];
   const target = p.margin_target_pct != null ? Number(p.margin_target_pct) : firmTarget;
   const seesMargin = hasFirmCap(actor, 'margin.view') && (hasFirmCap(actor, 'rates.cost.view') || labour.people >= 3);
   const seesFee = can(actor, 'billing.prepare', { projectId: p.id, read: true }) || can(actor, 'receivables.manage', { projectId: p.id, read: true }) || hasFirmCap(actor, 'margin.view');
@@ -135,7 +136,9 @@ async function healthRow(tx: Parameters<typeof entitlementOf>[0], actor: Actor, 
     id: p.id, code: p.code, name: p.name, client: p.client, status: p.status, hold_reason: p.hold_reason,
     pm: { id: p.pm_id, ref_code: p.pm_ref, name: p.pm_name },
     hours: { ...plan.hours, forecast_pct: budget > 0 ? pct1((forecastH / budget) * 100) : null },
-    fee: seesFee ? { contracted: ent.contracted, authorized: ent.entitled, drafted: ent.drafted, billed: ent.invoiced, collected: ent.collected } : { restricted: true as const },
+    // billed includes fees invoiced before Practice (opening_billed, 016); their collection is not tracked here, so the
+    // web leaves opening_billed out of what reads as unpaid.
+    fee: seesFee ? { contracted: ent.contracted, authorized: ent.entitled, drafted: ent.drafted, billed: ent.invoiced, collected: ent.collected, opening_billed: ent.opening_billed } : { restricted: true as const },
     schedule: {
       planned_start: plan.planned_start, planned_end: plan.planned_end, forecast_end: plan.forecast_end,
       slip_days: plan.slip_days, end_slip_days: plan.end_slip_days, slip_driver: plan.slip_driver,

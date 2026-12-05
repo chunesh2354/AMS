@@ -4,7 +4,7 @@ import { PLATFORM_DEMO_EMAIL, PLATFORM_DEMO_PASSWORD, seedPlatformAdmin } from '
 import { hashToken } from '../src/auth/sessions';
 import { freshApp, type Fresh } from './helpers';
 
-const TEST_PORT = 54331;
+const TEST_PORT = Number(process.env.AMS_TEST_PG_PORT ?? 54331);
 const FIRM_KEYS = ['active_people', 'created_at', 'currency', 'id', 'last_login_at', 'legal_name', 'people', 'status', 'timezone', 'trading_name'];
 
 type Out = { status: number; body: any; cookies: { name: string; value: string }[] };

@@ -7,8 +7,9 @@ import { migrate, ownerUrl } from '../src/dev/db';
 import { seed } from '../src/dev/seed';
 import { seedPlatformAdmin } from '../src/dev/platform-admin';
 
-const PORT = 54331;
-const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.pgtest');
+// AMS_TEST_PG_PORT lets several test runs share one checkout at once (each with its own port and data folder).
+const PORT = Number(process.env.AMS_TEST_PG_PORT ?? 54331);
+const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), PORT === 54331 ? '../.pgtest' : `../.pgtest-${PORT}`);
 
 export default async function setup() {
   fs.rmSync(dir, { recursive: true, force: true });

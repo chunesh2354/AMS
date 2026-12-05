@@ -10,9 +10,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "reset": "tsx src/dev/reset.ts",
-    "platform-admin": "tsx src/dev/platform-admin.ts"
+    "platform-admin": "tsx src/dev/platform-admin.ts",
+    "digest:send": "tsx src/cli/digest-send.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-sesv2": "^3.1184.0",
     "@fastify/cookie": "^11.1.5",
     "@fastify/rate-limit": "^10.3.0",
     "@node-rs/argon2": "^2.2.2",

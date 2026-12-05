@@ -22,13 +22,23 @@ const PEOPLE = [
   { id: 'u-vikram', ref_code: 'P02', name: 'Vikram Nair', job_title: 'Project architect', manager_id: 'u-asha', employment_state: 'Active', login_state: 'Enabled', sets: ['pm'], can_be_pm: true, can_be_principal: false },
 ];
 const CLIENTS = [{ id: 'c-lake', name: 'Lakeview Trust' }];
+/** The three templates the server seeds for every studio (GET /phase-templates). */
+const tpl = (id: string, name: string, billing_method: string, phases: [string, string][]) => ({
+  id, name, billing_method, position: 0, archived: false, phases: phases.map(([code, n], i) => ({ id: `${id}-${i}`, position: i, code, name: n, default_fee_pct: null })),
+});
+const SEEDED_TEMPLATES = [
+  tpl('t-res', 'Residential, 6 phases', 'fixed_percent', [['CD', 'Concept design'], ['SD', 'Schematic design'], ['DD', 'Design development'], ['WD', 'Working drawings'], ['TN', 'Tender'], ['SS', 'Site supervision']]),
+  tpl('t-com', 'Commercial, 5 phases', 'percent_construction', [['CD', 'Concept design'], ['SD', 'Schematic design'], ['DD', 'Design development'], ['WD', 'Working drawings'], ['SS', 'Site supervision']]),
+  tpl('t-ref', 'Refit, 4 phases', 'fixed_percent', [['CD', 'Concept design'], ['DD', 'Design development'], ['WD', 'Working drawings'], ['SS', 'Site supervision']]),
+];
 
-/** GET /clients and /people, plus whatever the test adds. */
+/** GET /clients, /project-candidates and /phase-templates, plus whatever the test adds. */
 const withDirectory = (extra: Handler): Handler => (url, init) => {
   const hit = extra(url, init);
   if (hit) return hit;
   if (url.endsWith('/clients') && (init.method ?? 'GET') === 'GET') return list(CLIENTS);
   if (url.endsWith('/project-candidates')) return list(PEOPLE);
+  if (url.endsWith('/phase-templates')) return { status: 200, body: { ...list(SEEDED_TEMPLATES).body, can_manage: true } };
   return undefined;
 };
 

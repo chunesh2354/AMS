@@ -4,7 +4,7 @@ import { getImportPreview, getIntegrations, getSettingsLists, type ImportRow } f
 import { useResource } from '../../api/useResource';
 import { ApiFailure, failureMessage, isLive } from '../../api/live';
 import { addHoliday, getHolidays, removeHoliday, type LiveHoliday } from '../../api/live/calendar';
-import { canSeeRates, canUseSettings, useSession, type Viewer } from '../../app/session';
+import { can, canSeeRates, canUseSettings, useSession, type Viewer } from '../../app/session';
 import { FIRM_NAME, PEOPLE } from '../../mock/studio-meridian';
 import { SettingsLayout } from '../../layouts/SettingsLayout';
 import { WizardLayout } from '../../layouts/WizardLayout';
@@ -30,6 +30,7 @@ import { GoTo } from '../shared/go-to';
 import { AccountsSettings } from './accounts';
 import { ApprovalsSettings } from './approvals-settings';
 import { RatesSettings } from './rates';
+import { TemplatesSettings } from './templates-settings';
 
 const SECTIONS = [
   { key: 'profile', label: 'Profile' }, { key: 'permissions', label: 'Permissions' }, { key: 'accounts', label: 'Accounts' }, { key: 'rates', label: 'Rates' }, { key: 'calendars', label: 'Calendars' }, { key: 'work-categories', label: 'Work categories' },
@@ -45,7 +46,10 @@ export function settingsSectionsFor(viewer: Viewer) {
   const rates = canSeeRates(viewer);
   // Approvals saves through PUT /firm/approvals-settings, which needs firm.settings.manage firm-wide (operations only by grant).
   const approvals = isLive ? viewer.capabilities?.['firm.settings.manage'] === 'firm' : full;
-  return SECTIONS.filter((s) => (s.key === 'rates' ? rates : s.key === 'approvals' ? approvals : full));
+  // Templates reads through GET /phase-templates, which needs firm.settings.manage firm-wide or projects.create; the
+  // screen is read-only without firm.settings.manage (the server's can_manage). Anyone else would only get a 403.
+  const templates = isLive ? full && (approvals || can(viewer, 'projects.create')) : full;
+  return SECTIONS.filter((s) => (s.key === 'rates' ? rates : s.key === 'approvals' ? approvals : s.key === 'templates' ? templates : full));
 }
 
 function Profile() {
@@ -285,7 +289,7 @@ function CalendarsSettings() {
 }
 
 /** Settings sections that read and save through the API. Every other section is not available yet in live mode. */
-const LIVE_SECTIONS = ['accounts', 'rates', 'approvals', 'calendars'];
+const LIVE_SECTIONS = ['accounts', 'rates', 'approvals', 'calendars', 'templates'];
 const NOT_YET: Record<string, string> = {
   profile: 'Your studio name, office, invoice numbering and payment terms.',
   permissions: 'The permission sets and what each one may do.',
@@ -312,6 +316,7 @@ export function SettingsScreen() {
         {section === 'rates' && <RatesSettings />}
         {section === 'approvals' && <ApprovalsSettings />}
         {isLive && section === 'calendars' && <CalendarsSettings />}
+        {isLive && section === 'templates' && <TemplatesSettings />}
         {isLive && !LIVE_SECTIONS.includes(section) && (
           <div className="solid-panel settings__panel"><h2 className="t-h2">{known.label}</h2><NotAvailable detail={NOT_YET[section] ?? 'This section of your studio settings.'} /></div>
         )}

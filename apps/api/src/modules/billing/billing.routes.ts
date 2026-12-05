@@ -14,6 +14,7 @@ import { isProduction } from '../../config/env';
 import { adapterFor, AdapterTimeout, type AdapterResult } from '../integrations/adapters/accounting';
 import type { Api } from '../../http/api';
 import { feeAuthorizationRoutes } from './authorizations.routes';
+import { firmToday } from '../time/time.routes';
 
 type Source = { type: 'time_entry' | 'supplier_bill' | 'milestone' | 'percent_claim'; id: string; amount: number };
 export type ReadyItem = {
@@ -22,8 +23,11 @@ export type ReadyItem = {
 };
 type Exception = { project_id: string; fee_component_id: string; component: string; title: string; requested: number; eligible: number; excess: number; cap: number; consumed: number; hours: number };
 
+// What an NTE cap has used: the ledger, plus fees invoiced before Practice on the component's phases (opening_billed, 016).
 const nteConsumed = async (tx: Tx, componentId: string) => toPaise((await tx.query(
-  `select coalesce(sum(amount) filter (where entry_type in ('consumed','reserved')),0) - coalesce(sum(amount) filter (where entry_type = 'released'),0) v from nte_ledger where fee_component_id = $1`, [componentId],
+  `select coalesce(sum(amount) filter (where entry_type in ('consumed','reserved')),0) - coalesce(sum(amount) filter (where entry_type = 'released'),0)
+     + (select coalesce(sum(ph.opening_billed),0) from phase ph join phase_fee_allocation a on a.phase_id = ph.id where a.fee_component_id = $1) v
+   from nte_ledger where fee_component_id = $1`, [componentId],
 )).rows[0].v);
 
 /** F13: everything billable right now for one project. Missing rates are listed; they never count as zero (R22). */
@@ -36,7 +40,7 @@ export async function readyFor(tx: Tx, projectId: string, cutoff: string, onlyEn
   // amount released into a draft that was later rejected is ready again, even when a newer level is already drafted.
   // The line cites the highest authorization not held by a live draft (each one backs at most one live line).
   const fixed = (await tx.query(
-    `select a.id, a.amount, a.phase_id, ph.name as phase, c.id as component_id, c.name as component, c.billing_method,
+    `select a.id, a.amount, a.phase_id, ph.name as phase, ph.opening_billed, c.id as component_id, c.name as component, c.billing_method,
        (select max(x.cumulative_percent) from fee_authorization x where x.phase_fee_allocation_id = a.id) as cumulative_percent,
        (select f.id from fee_authorization f where f.phase_fee_allocation_id = a.id
           and not exists (select 1 from source_allocation s where s.source_type = 'percent_claim' and s.source_id = f.id and s.active)
@@ -48,7 +52,9 @@ export async function readyFor(tx: Tx, projectId: string, cutoff: string, onlyEn
   for (const r of fixed) {
     if (!r.auth_id) continue;
 
-    const prior = toPaise((await tx.query(
+    // Fees invoiced before Practice (opening_billed) are prior net billing too, so they are never claimed again.
+    const opening = toPaise(r.opening_billed ?? 0);
+    const prior = opening + toPaise((await tx.query(
       `select coalesce(sum(l.current_claim),0) v from billing_line l join billing_draft d on d.id = l.billing_draft_id
        where l.phase_id = $1 and l.fee_component_id = $2 and l.line_type = 'fixed_progress' and d.approval_state <> 'Rejected'`, [r.phase_id, r.component_id],
     )).rows[0].v);
@@ -57,7 +63,7 @@ export async function readyFor(tx: Tx, projectId: string, cutoff: string, onlyEn
     items.push({
       project_id: projectId, fee_component_id: r.component_id, component: r.component, billing_method: r.billing_method, phase_id: r.phase_id, phase: r.phase,
       line_type: 'fixed_progress', label: `Fixed fee claim, ${r.phase}`, previous: prior, claim: c.claim, remaining: c.remaining,
-      basis: { fee: fromPaise(toPaise(r.amount)), authorized_percent: r.cumulative_percent, cumulative_entitlement: fromPaise(c.entitlement), prior_net_billing: fromPaise(prior) },
+      basis: { fee: fromPaise(toPaise(r.amount)), authorized_percent: r.cumulative_percent, cumulative_entitlement: fromPaise(c.entitlement), prior_net_billing: fromPaise(prior), ...(opening ? { opening_billed: fromPaise(opening) } : {}) },
       sources: [{ type: 'percent_claim', id: r.auth_id, amount: c.claim }],
     });
   }
@@ -254,7 +260,8 @@ export function billingRoutes(api: Api) {
   };
 
   get('/billing/ready', async ({ tx, actor, query, req }) => {
-    const cutoff = query.cutoff ? isoDate(query.cutoff, 'cutoff') : new Date().toISOString().slice(0, 10);
+    // No cutoff given: today in the studio's timezone, not the UTC date (05:00 IST is still yesterday in UTC).
+    const cutoff = query.cutoff ? isoDate(query.cutoff, 'cutoff') : await firmToday(tx);
     const projects = await scopeOf(tx, actor, query.project);
     const out: ReturnType<typeof itemView>[] = []; const exc: ReturnType<typeof exceptionView>[] = []; const missing: unknown[] = [];
     for (const p of projects) {
@@ -264,7 +271,7 @@ export function billingRoutes(api: Api) {
       missing.push(...r.missing);
     }
     const total = out.reduce((s, i) => s + toPaise(i.current_claim!.amount), 0);
-    return { ...list(req, out, { complete: missing.length === 0, missing_count: missing.length }), total: money(total), count: out.length, exceptions: exc, missing };
+    return { ...list(req, out, { complete: missing.length === 0, missing_count: missing.length }), total: money(total), count: out.length, exceptions: exc, missing, cutoff };
   });
 
   get('/billing/drafts', async ({ tx, actor, query, req }) => {
@@ -461,6 +468,7 @@ export function billingRoutes(api: Api) {
 
   get('/billing/wip', async ({ tx, actor, query, req }) => {
     const projects = await scopeOf(tx, actor, query.project);
+    const today = await firmToday(tx);
     const out = [];
     for (const p of projects) {
       const q = (await tx.query(
@@ -469,9 +477,10 @@ export function billingRoutes(api: Api) {
            coalesce(sum(te.duration_hours) filter (where te.billing_state = 'Reserved'),0) as reserved
          from time_entry te where te.project_id = $1`, [p.id],
       )).rows[0];
-      const ready = await readyFor(tx, p.id, new Date().toISOString().slice(0, 10));
+      const ready = await readyFor(tx, p.id, today);
       const drafted = (await tx.query(`select coalesce(sum(l.current_claim),0) v from billing_line l join billing_draft d on d.id = l.billing_draft_id where d.project_id = $1 and d.approval_state <> 'Rejected' and d.accounting_state <> 'Finalized'`, [p.id])).rows[0].v;
-      const invoiced = (await tx.query('select coalesce(sum(net),0) v from external_invoice where project_id = $1', [p.id])).rows[0].v;
+      // Fees invoiced before Practice (phase.opening_billed, 016) count as invoiced.
+      const invoiced = (await tx.query('select (select coalesce(sum(net),0) from external_invoice where project_id = $1) + (select coalesce(sum(opening_billed),0) from phase where project_id = $1) v', [p.id])).rows[0].v;
       out.push({
         project: { id: p.id, code: p.code, name: p.name }, awaiting_approval_hours: hours(q.awaiting_approval), approved_unbilled_hours: hours(q.approved_unbilled), reserved_hours: hours(q.reserved),
         ready: money(ready.items.reduce((s, i) => s + i.claim, 0)), in_drafts: money(drafted), invoiced: money(invoiced), label: 'Operational, not statutory accounting WIP',

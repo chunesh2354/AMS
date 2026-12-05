@@ -26,7 +26,14 @@ const PEOPLE = [
 ];
 const ME = (sets: string[]) => ({ status: 200, body: { person: { id: 'u-asha', ref_code: 'P01', name: 'Asha Rao' }, permission_sets: sets, capabilities: {}, led_projects: [], member_projects: [] } });
 
+/** The templates the server seeds for every studio (GET /phase-templates). */
+const TEMPLATES = [
+  { id: 't-res', name: 'Residential, 6 phases', billing_method: 'fixed_percent', position: 0, archived: false, phases: [['CD', 'Concept design'], ['SD', 'Schematic design'], ['DD', 'Design development'], ['WD', 'Working drawings'], ['TN', 'Tender'], ['SS', 'Site supervision']] },
+  { id: 't-ref', name: 'Refit, 4 phases', billing_method: 'fixed_percent', position: 2, archived: false, phases: [['CD', 'Concept design'], ['DD', 'Design development'], ['WD', 'Working drawings'], ['SS', 'Site supervision']] },
+].map((t) => ({ ...t, phases: t.phases.map(([code, name], i) => ({ id: `${t.id}-${i}`, position: i, code, name, default_fee_pct: null })) }));
+
 const directory = (sets: string[]): Handler => (url, init) => {
+  if (url.endsWith('/phase-templates')) return { status: 200, body: { ...list(TEMPLATES).body, can_manage: true } };
   if (url.endsWith('/clients') && (init.method ?? 'GET') === 'GET') return list([{ id: 'c-lake', name: 'Lakeview Trust' }]);
   if (url.endsWith('/project-candidates')) return list(PEOPLE);
   if (url.endsWith('/me')) return ME(sets);

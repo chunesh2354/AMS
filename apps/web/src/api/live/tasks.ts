@@ -5,7 +5,7 @@
 import { apiFetch, type ListResponse } from '../live';
 import type { Status } from '../../ui/status-colors';
 import type { ApiProject } from './projects';
-import { mapMyTime, periodFor, type ApiMyTime, type LiveTimesheet } from './time';
+import { announcing, mapMyTime, periodFor, type ApiMyTime, type LiveTimesheet } from './time';
 
 export const TASK_STATUSES = ['To do', 'In progress', 'Blocked', 'Done'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -34,6 +34,9 @@ export type LiveTask = {
   estimate_hours?: string | null;
   logged_hours?: string | null;
   subtask_count?: number;
+  /** Statutory approvals (migration 018): the submission the task waits on, and "Waiting for Fire NOC" until it is Approved. */
+  blocked_by_submission?: { id: string; authority: string; kind: string; status: string } | null;
+  waiting_for?: string | null;
 };
 export type TaskNote = { id: string; body: string; created_at: string; author: { id: string; name: string } };
 export type TaskRef = { id: string; title: string; status: TaskStatus; start_date: string | null; due_date: string | null; assignee_id: string | null; phase_id: string | null };
@@ -65,6 +68,8 @@ export type TaskInput = {
   add_to_team?: boolean;
   /** A progress note, added to the task. */
   note?: string;
+  /** The statutory submission of this project the task waits on; null clears it. Planners only. */
+  blocked_by_submission_id?: string | null;
 };
 
 const projectPath = (code: string) => `/projects/${encodeURIComponent(code)}/tasks`;
@@ -104,14 +109,14 @@ export const followTask = (taskId: string, personId?: string) =>
 export const unfollowTask = (taskId: string, personId?: string) =>
   apiFetch<FollowReply>(`${taskPath(taskId)}/followers${personId ? `/${encodeURIComponent(personId)}` : ''}`, { method: 'DELETE' });
 
-/** POST /time-entries on a task: the API files it on the task's phase. */
+/** POST /time-entries on a task: the API files it on the task's phase. Announces the time change (My time reads again). */
 export const logTaskTime = (body: { task_id?: string; service_date: string; duration_hours: number; note?: string; phase_id?: string; internal_category_id?: string }) =>
-  apiFetch<{ id: string; approval_state: string; task_id: string | null }>('/time-entries', { method: 'POST', body });
+  announcing(apiFetch<{ id: string; approval_state: string; task_id: string | null }>('/time-entries', { method: 'POST', body }));
 /** POST /timers/start, with the task when there is one. */
-export const startTaskTimer = (body: { phase_id?: string; internal_category_id?: string; task_id?: string }) => apiFetch<{ id: string }>('/timers/start', { method: 'POST', body });
+export const startTaskTimer = (body: { phase_id?: string; internal_category_id?: string; task_id?: string }) => announcing(apiFetch<{ id: string }>('/timers/start', { method: 'POST', body }));
 /** PUT /me/time/cell for a line that may be a task line: (phase_id, task_id). */
 export const putTaskCell = (body: { service_date: string; duration_hours: number; phase_id?: string; internal_category_id?: string; task_id?: string; entry_id?: string }) =>
-  apiFetch<{ ok: true }>('/me/time/cell', { method: 'PUT', body });
+  announcing(apiFetch<{ ok: true }>('/me/time/cell', { method: 'PUT', body }));
 
 /** A /me/time line with the task the API keyed it by (`phase:task`). */
 type ApiTaskLine = ApiMyTime['lines'][number] & { task_id?: string | null; task?: { id: string; title: string } | null };

@@ -15,6 +15,7 @@ import { RestrictedCell } from '../../ui/RestrictedCell';
 import { Skeleton } from '../../ui/Skeleton';
 import { StatusChip } from '../../ui/StatusChip';
 import { formatGrouped, formatINR, formatPercent } from '../../ui/format';
+import { ThisWeekPanel } from './overview-week';
 
 /** One verb per kind of problem, so each row says what you will do next. */
 const VERB: Partial<Record<AttentionItem['status'], string>> = {
@@ -281,6 +282,8 @@ function LiveOverviewScreen() {
         secondaryActions={<Link to="/firm/approvals" className="btn btn--secondary">Review approvals</Link>}
         primaryAction={mayBill ? <Link to="/firm/billing" className="btn btn--primary">Prepare invoices</Link> : undefined}
       />
+
+      {listState !== 'denied' && <ThisWeekPanel viewerId={viewer.id} />}
 
       {listState !== 'denied' && listState !== 'error' && (
         <section className="ov-figures" aria-label="Key figures">

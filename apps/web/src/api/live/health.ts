@@ -10,7 +10,11 @@ export const HEALTH_ORDER: Health[] = ['At risk', 'Watch', 'On track'];
 const RANK: Record<Health, number> = { 'On track': 0, Watch: 1, 'At risk': 2 };
 
 export type HealthSignal = { key: 'hours' | 'schedule' | 'tasks' | 'status' | 'margin'; status: Health; reason: string | null };
-export type HealthFee = { contracted: LiveMoney | null; authorized: LiveMoney | null; drafted: LiveMoney | null; billed: LiveMoney | null; collected: LiveMoney | null };
+export type HealthFee = {
+  contracted: LiveMoney | null; authorized: LiveMoney | null; drafted: LiveMoney | null; billed: LiveMoney | null; collected: LiveMoney | null;
+  /** Moving in: the part of billed invoiced before Practice. Its collection is not tracked here. Absent from an older server. */
+  opening_billed?: LiveMoney | null;
+};
 export type HealthMargin = {
   value_pct: number | null; contribution: LiveMoney; fee_authorized: LiveMoney | null; labour_cost: LiveMoney;
   complete: boolean; missing: string[]; definition: string;
@@ -80,13 +84,26 @@ export function whyLine(r: HealthRow): string {
 }
 
 /** Fee bar widths against the fee authorized. Null when fenced or nothing is authorized yet. */
-export function feeShares(fee: HealthRow['fee']): { authorized: number; billed: number; collected: number; billedPct: number; collectedPct: number } | null {
+export function feeShares(fee: HealthRow['fee']): {
+  authorized: number; billed: number; collected: number; billedPct: number; collectedPct: number;
+  /** Billed before Practice (moving in), and what is unpaid on the invoices Practice raised (never the opening billed). */
+  opening: number; unpaid: number;
+  /** The opening part of the billed bar, drawn beside collected so it never reads as billed and unpaid. */
+  openingPct: number;
+} | null {
   if (isRestricted(fee)) return null;
   const authorized = num(fee.authorized?.amount);
   const billed = num(fee.billed?.amount);
   const collected = num(fee.collected?.amount);
+  const opening = num(fee.opening_billed?.amount);
   const scale = Math.max(authorized, billed, 1);
-  return { authorized, billed, collected, billedPct: Math.min(100, (billed / scale) * 100), collectedPct: Math.min(100, (collected / scale) * 100) };
+  const billedPct = Math.min(100, (billed / scale) * 100);
+  const collectedPct = Math.min(100, (collected / scale) * 100);
+  return {
+    authorized, billed, collected, billedPct, collectedPct,
+    opening, unpaid: Math.max(0, billed - opening - collected),
+    openingPct: Math.max(0, Math.min(billedPct - collectedPct, (opening / scale) * 100)),
+  };
 }
 
 /** "₹27.3 L" for lakhs, "₹4.2 Cr" for crores, plain rupees below a lakh. */

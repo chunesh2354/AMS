@@ -11,6 +11,9 @@ import type { Tx } from '../../db/pool';
 import type { Api } from '../../http/api';
 import { setupRoutes } from './setup.routes';
 import { assertPeopleExist, memberRoutes, MEMBER_ROLES, type MemberRole } from './members.routes';
+import { applyProjectDetails } from './details.routes';
+import { releaseFutureBookings, releaseLine, type Released } from '../planning/release';
+import { openingRoutes } from './opening.routes';
 
 export const ACTUAL_SQL = `(approval_state = 'Approved' or (approval_state = 'Amended' and billing_state = 'Billed'))`;
 
@@ -41,17 +44,31 @@ export function phaseView(x: any) {
     owner: x.owner_id ? { id: x.owner_id, ref_code: x.owner_ref, name: x.owner_name } : null,
     budget_hours: x.has_budget ? hours(x.budget_hours) : null, actual_hours: hours(x.actual_hours), etc_hours: hours(x.etc_hours), forecast_hours: hours(Number(x.actual_hours) + Number(x.etc_hours)),
     delivery_progress_pct: Number(x.delivery_progress_pct), fee: money(x.fee), status: x.status,
+    // Moving in (016): hours spent and fees invoiced before Practice. actual_hours already includes opening_hours;
+    // opening_billed is fee data and is shown wherever the phase fee is.
+    opening_hours: hours(x.opening_actual_hours ?? 0), opening_billed: money(x.opening_billed ?? 0),
   };
 }
 
-/** Four separate values (R9). Delivery progress lives on the phase and never feeds these. */
+/**
+ * Four separate values (R9). Delivery progress lives on the phase and never feeds these.
+ * Fees invoiced before Practice (phase.opening_billed) count as invoiced, drafted and entitled: on a fixed-percent phase the
+ * entitlement is the authorized level or the opening billed, whichever is higher; on any other phase it is added.
+ */
 export async function entitlementOf(tx: Tx, projectId: string) {
   const contracted = (await tx.query(`select coalesce(sum(coalesce(contracted_amount, cap_amount, 0)), 0) as v from fee_component where project_id = $1`, [projectId])).rows[0].v;
   const auth = (await tx.query(
-    `select a.amount, (select max(f.cumulative_percent) from fee_authorization f where f.phase_fee_allocation_id = a.id) as pct
-     from phase_fee_allocation a join fee_component c on c.id = a.fee_component_id where c.project_id = $1 and c.billing_method = 'fixed_percent'`, [projectId],
+    `select a.amount, ph.opening_billed, (select max(f.cumulative_percent) from fee_authorization f where f.phase_fee_allocation_id = a.id) as pct
+     from phase_fee_allocation a join fee_component c on c.id = a.fee_component_id join phase ph on ph.id = a.phase_id where c.project_id = $1 and c.billing_method = 'fixed_percent'`, [projectId],
   )).rows;
-  let entitled = auth.reduce((s, r) => s + (r.pct ? fixedFeeClaim(toPaise(r.amount), r.pct, 0).entitlement : 0), 0);
+  let entitled = auth.reduce((s, r) => s + Math.max(r.pct ? fixedFeeClaim(toPaise(r.amount), r.pct, 0).entitlement : 0, toPaise(r.opening_billed)), 0);
+  const opening = (await tx.query(
+    `select coalesce(sum(ph.opening_billed), 0) as total,
+       coalesce(sum(ph.opening_billed) filter (where not exists (select 1 from phase_fee_allocation a join fee_component c on c.id = a.fee_component_id
+         where a.phase_id = ph.id and c.billing_method = 'fixed_percent')), 0) as other
+     from phase ph where ph.project_id = $1`, [projectId],
+  )).rows[0];
+  entitled += toPaise(opening.other);
   entitled += toPaise((await tx.query(
     `select coalesce(sum(m.amount),0) v from billing_milestone m join fee_component c on c.id = m.fee_component_id where c.project_id = $1 and m.status <> 'Planned'`, [projectId],
   )).rows[0].v);
@@ -60,9 +77,14 @@ export async function entitlementOf(tx: Tx, projectId: string) {
      from billing_line l join billing_draft d on d.id = l.billing_draft_id where d.project_id = $1 and d.approval_state <> 'Rejected'`, [projectId],
   )).rows[0];
   entitled += toPaise(claims.other);
-  const invoiced = (await tx.query(`select coalesce(sum(net),0) v from external_invoice where project_id = $1`, [projectId])).rows[0].v;
+  const invoiced = toPaise((await tx.query(`select coalesce(sum(net),0) v from external_invoice where project_id = $1`, [projectId])).rows[0].v) + toPaise(opening.total);
   const collected = (await tx.query(`select coalesce(sum(s.amount),0) v from settlement s join external_invoice i on i.id = s.external_invoice_id where i.project_id = $1`, [projectId])).rows[0].v;
-  return { contracted: money(contracted), entitled: money(fromPaise(entitled)), drafted: money(claims.drafted), invoiced: money(invoiced), collected: money(collected) };
+  return {
+    // The figures are cumulative (collected <= invoiced <= drafted <= entitled): opening billed is prior billing at
+    // every stage, so it counts as drafted too, not only as invoiced.
+    contracted: money(contracted), entitled: money(fromPaise(entitled)), drafted: money(fromPaise(toPaise(claims.drafted) + toPaise(opening.total))), invoiced: money(fromPaise(invoiced)), collected: money(collected),
+    opening_billed: money(opening.total),
+  };
 }
 
 /** Labour cost at the rate stored at approval. A gap is listed, never counted as zero (R22). */
@@ -91,7 +113,9 @@ export async function projectView(tx: Tx, p: any, actor: Actor) {
   const delivery = weight ? live.reduce((s, x) => s + Number(x.delivery_progress_pct) * Number(x.fee), 0) / weight : 0;
   const entitlement = await entitlementOf(tx, p.id);
   const labour = await labourOf(tx, p.id);
-  const openingMissing = phases.some((x) => Number(x.opening_actual_hours) > 0) ? ['Imported opening hours have no stored cost'] : [];
+  const openingMissing = phases.some((x) => Number(x.opening_actual_hours) > 0) ? ['Imported opening hours have no stored cost']
+    // Fees billed before Practice count as entitled, but the labour behind them is not in the cost: never a complete figure.
+    : phases.some((x) => Number(x.opening_billed) > 0) ? ['Fees billed before Practice have no stored labour cost'] : [];
   const missing = [...labour.missing, ...openingMissing];
   const contributionValue = toPaise(entitlement.entitled!.amount) - labour.total;
   return {
@@ -103,6 +127,9 @@ export async function projectView(tx: Tx, p: any, actor: Actor) {
     labour_cost: fenceAggregate(actor, labour.people, { value: money(labour.total), complete: missing.length === 0, missing }),
     contribution: { value: money(contributionValue), complete: missing.length === 0, missing, label: 'Management estimate' },
     phases: phases.map(phaseView),
+    // Moving in (016): the date the opening balances were taken, and whether this viewer may set them
+    // (PUT /phases/:id/opening: projects.create or the project's PM, never on an archived project).
+    opening: { as_of: p.opening_as_of ?? null, editable: p.status !== 'Archived' && (can(actor, 'projects.create') || p.pm_id === actor.id) },
     permissions: {
       // An archived project's phases cannot change until it is restored (PUT /phases/:id, /progress and /dates are 409).
       edit_phases: p.status !== 'Archived' && can(actor, 'projects.plan', { projectId: p.id }),
@@ -253,7 +280,7 @@ function membersOf(body: any): { person_id: string; role: MemberRole }[] {
  * The creating principal, else the firm's first active principal (so a PM's own time has someone to go to). Never the
  * PM: their own time must go to someone else. With no other principal it is null and approval routing falls back.
  */
-async function defaultPrincipal(tx: Tx, actor: Actor, pmId: string): Promise<string | null> {
+export async function defaultPrincipal(tx: Tx, actor: Actor, pmId: string): Promise<string | null> {
   if (actor.sets.includes('principal') && actor.id !== pmId) return actor.id;
   const r = (await tx.query(
     `select g.person_id from permission_grant g join permission_set s on s.id = g.permission_set_id join person p on p.id = g.person_id
@@ -292,7 +319,7 @@ async function feeState(tx: Tx, projectId: string) {
   const phases = (await tx.query(
     `select ph.id as phase_id, ph.name, a.id as allocation_id, coalesce(a.amount, 0) as amount,
        coalesce((select max(f.cumulative_percent) from fee_authorization f where f.phase_fee_allocation_id = a.id), 0) as pct,
-       coalesce((select sum(l.current_claim) from billing_line l join billing_draft d on d.id = l.billing_draft_id
+       ph.opening_billed + coalesce((select sum(l.current_claim) from billing_line l join billing_draft d on d.id = l.billing_draft_id
          where l.phase_id = ph.id and l.fee_component_id = $2 and d.approval_state <> 'Rejected'), 0) as billed
      from phase ph left join phase_fee_allocation a on a.phase_id = ph.id and a.fee_component_id = $2 where ph.project_id = $1 order by ph.sort_order`, [projectId, c.id],
   )).rows;
@@ -303,6 +330,7 @@ export function projectRoutes(api: Api) {
   const { get, post, put } = api;
   setupRoutes(api);
   memberRoutes(api);
+  openingRoutes(api);
   get('/projects', async ({ tx, actor, req }) => {
     const v = visibleProjects(actor);
     const rows = (await tx.query(
@@ -377,7 +405,8 @@ export function projectRoutes(api: Api) {
 
   get('/clients', async ({ tx, actor, req }) => {
     authorize(actor, 'projects.create');
-    return list(req, (await tx.query('select id, name from client order by name')).rows);
+    // GSTIN and state too, so the create wizard shows an existing client's stored values before anyone changes them.
+    return list(req, (await tx.query('select id, name, gstin, state from client order by name')).rows);
   });
 
   // Creates a project with its first contract version, fee component, phases and PM membership in one transaction.
@@ -433,6 +462,8 @@ export function projectRoutes(api: Api) {
       if (set.budget != null) await tx.query(`insert into budget_line (firm_id, budget_version_id, phase_id, hours, created_by) values ($1,$2,$3,$4,$5)`, [firmId, bv.id, row.id, set.budget, actor.id]);
     }
     const audit_event_id = await audit(tx, actor, firmId, { recordType: 'project', recordId: p.id, action: 'create', next: { code: body.code, name: body.name, principal_id: principalId, members: members.length } });
+    // Optional site, area and client details from the wizard (a 400 here rolls the whole project back).
+    if (body.details != null) await applyProjectDetails(tx, actor, firmId, p.id, body.details);
     return { id: p.id, code: body.code, principal_id: principalId, audit_event_id };
   });
 
@@ -485,6 +516,8 @@ export function projectRoutes(api: Api) {
    */
   put('/projects/:code/status', async ({ tx, actor, firmId, params, body }) => {
     const p = await findProject(tx, params.code);
+    // A release takes the publish lock; take it before the project row, in the order a publish does, so the two cannot deadlock.
+    if (body.release_bookings === true) await tx.query(`select pg_advisory_xact_lock(hashtext('plan_publish:' || $1))`, [firmId]);
     const cur = (await tx.query('select status, hold_reason from project where id = $1 for update', [p.id])).rows[0];
     const to = body.status;
     if (typeof to !== 'string' || !STATUS_TARGETS.includes(to)) throw bad('status', 'enum', `A project status is one of ${STATUS_TARGETS.join(', ')}.`);
@@ -492,17 +525,36 @@ export function projectRoutes(api: Api) {
     else authorize(actor, 'projects.plan', { projectId: p.id });
     const reason = reasonOf(body.reason, to === 'On hold' || to === 'Archived', to === 'On hold' ? 'for the hold' : to === 'Archived' ? 'for archiving' : 'for the change');
     try { transition('projectStatus', cur.status, to); } catch (e) { rethrowTransition(e); }
+    // release_bookings (On hold and Archived only): remove the project's bookings from the studio's next Monday on.
+    // Removing allocations is planning, so it also needs projects.plan for the project.
+    if (body.release_bookings != null && typeof body.release_bookings !== 'boolean') throw bad('release_bookings', 'boolean', 'release_bookings must be true or false.');
+    const release = body.release_bookings === true;
+    if (release && to !== 'On hold' && to !== 'Archived') throw bad('release_bookings', 'not_applicable', 'Future bookings are released only when a project goes on hold or is archived.');
+    if (release) authorize(actor, 'projects.plan', { projectId: p.id });
     const hold = to === 'On hold' ? reason : null;
     await tx.query('update project set status = $2, hold_reason = $3, updated_by = $4, updated_at = now() where id = $1', [p.id, to, hold, actor.id]);
     const audit_event_id = await audit(tx, actor, firmId, {
       recordType: 'project', recordId: p.id, action: 'change_status',
       previous: { status: cur.status, hold_reason: cur.hold_reason }, next: { status: to, hold_reason: hold }, reason: reason ?? undefined,
     });
+    const released: Released | null = release ? await releaseFutureBookings(tx, actor, firmId, p, reason) : null;
     const team = new Set<string>([p.pm_id, ...(await tx.query('select person_id from project_membership where project_id = $1', [p.id])).rows.map((r) => r.person_id as string)]);
+    // People whose published schedule lost hours hear about it in the same message: one notification each.
+    for (const person of released?.published_by_person.keys() ?? []) team.add(person);
     team.delete(actor.id);
     const text = statusText(actor, p, cur.status, to, reason);
-    for (const person of team) await notify(tx, firmId, person, 'project_status_changed', text, { type: 'project', id: p.id });
-    return { status: to, hold_reason: hold, audit_event_id };
+    for (const person of team) {
+      const lost = released?.published_by_person.get(person);
+      await notify(tx, firmId, person, 'project_status_changed', lost ? `${/[.!?]$/.test(text) ? text : `${text}.`} ${releaseLine(released!.from_week, lost)}` : text, { type: 'project', id: p.id });
+    }
+    if (!released) return { status: to, hold_reason: hold, audit_event_id };
+    return {
+      status: to, hold_reason: hold, audit_event_id,
+      released: {
+        from_week: released.from_week, hours: hours(released.hours), allocations: released.allocations, people: released.people.length,
+        plan_revision_no: released.plan_revision?.revision_no ?? null, audit_event_id: released.audit_event_id,
+      },
+    };
   });
 
   /**

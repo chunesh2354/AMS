@@ -4,6 +4,9 @@ import { ApiFailure, failureMessage, isLive } from '../../api/live';
 import { createClient, createWizardProject, listClients, listProjectCandidates, splitFee, whoAmI, type CandidatePerson, type Client, type FeeBasis, type WizardProject } from '../../api/live/setup';
 import type { Person, Proposal } from '../../api';
 import { HOURS_RANGE_ERROR, MAX_HOURS } from '../../api/live/projects';
+import { detailsErrors, emptyDetailsForm, wizardDetails, type DetailsForm } from '../../api/live/details';
+import { listTemplates, splitFeeByPercent, type PhaseTemplate } from '../../api/live/templates';
+import { DetailsFields } from './project/project-details';
 import { SETTINGS_LISTS } from '../../mock/studio-meridian';
 import { AvatarGroup } from '../../ui/Avatar';
 import { Button } from '../../ui/Button';
@@ -121,13 +124,6 @@ function MockCreateProjectSheet({ open, onClose, people, proposal }: SheetProps)
 const LIVE_STEPS = ['Project', 'Phases and fee', 'Team and review'];
 const NEW_CLIENT = '__new_client__';
 
-/** Phase templates a new studio can start from. Codes match the demo projects. */
-const LIVE_TEMPLATES: { name: string; method: FeeBasis; phases: [string, string][] }[] = [
-  { name: 'Residential, 6 phases', method: 'fixed_percent', phases: [['CD', 'Concept design'], ['SD', 'Schematic design'], ['DD', 'Design development'], ['WD', 'Working drawings'], ['TN', 'Tender'], ['SS', 'Site supervision']] },
-  { name: 'Commercial, 5 phases', method: 'percent_construction', phases: [['CD', 'Concept design'], ['SD', 'Schematic design'], ['DD', 'Design development'], ['WD', 'Working drawings'], ['SS', 'Site supervision']] },
-  { name: 'Refit, 4 phases', method: 'fixed_percent', phases: [['CD', 'Concept design'], ['DD', 'Design development'], ['WD', 'Working drawings'], ['SS', 'Site supervision']] },
-];
-
 /** How the project is billed. Each one becomes billable from the Billing tab once its source exists. */
 const FEE_BASES: { value: FeeBasis; label: string; helper: string }[] = [
   { value: 'fixed_percent', label: 'Fixed fee', helper: 'Split the fee across phases. A principal authorizes progress per phase on the Billing tab, and that is billed.' },
@@ -149,7 +145,12 @@ function phaseCodes(names: string[]): string[] {
 }
 
 type LiveDraft = {
+  /** template: the id of one of the studio's phase templates (Settings, Templates). */
   code: string; name: string; client: string | null; newClient: string; pm: string | null; template: string | null;
+  /** Optional site, area and client details; showDetails once the user opens that section. */
+  details: DetailsForm; showDetails: boolean;
+  /** The one phase a project starts with when the studio has no templates in use. */
+  singlePhase: string;
   basis: FeeBasis; fee: number | null; feePercent: string; cap: number | null;
   /** Phase fees by phase code, once the user edits one. Until then the fee is split evenly. */
   phaseFees: Record<string, number | null> | null;
@@ -176,6 +177,7 @@ function LiveCreateProjectSheet({ open, onClose, proposal }: { open: boolean; on
   const navigate = useNavigate();
   const blank = (): LiveDraft => ({
     code: '', name: proposal?.name ?? '', client: null, newClient: proposal?.client ?? '', pm: null, template: null,
+    details: emptyDetailsForm(), showDetails: false, singlePhase: '',
     basis: 'fixed_percent', fee: proposal ? proposal.fees.reduce((s, f) => s + f.amount, 0) : null, feePercent: '', cap: null, phaseFees: null,
     principal: null, team: [], schedule: null,
   });
@@ -187,6 +189,7 @@ function LiveCreateProjectSheet({ open, onClose, proposal }: { open: boolean; on
   const [fieldError, setFieldError] = useState<{ code?: string; newClient?: string }>({});
   const [clients, setClients] = useState<Client[] | null>(null);
   const [people, setPeople] = useState<CandidatePerson[] | null>(null);
+  const [templates, setTemplates] = useState<PhaseTemplate[] | null>(null);
   const [me, setMe] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [wasOpen, setWasOpen] = useState(false);
@@ -200,6 +203,11 @@ function LiveCreateProjectSheet({ open, onClose, proposal }: { open: boolean; on
     Promise.all([listClients(), listProjectCandidates()]).then(
       ([c, p]) => { if (live) { setClients(c); setPeople(p); } },
       (e) => { if (live) setLoadError(failureMessage(e)); },
+    );
+    // The studio's phase templates, in its order (a project from a proposal takes the proposal's phases instead).
+    listTemplates().then(
+      (t) => { if (live) setTemplates(t.data); },
+      (e) => { if (live) setLoadError(`Phase templates could not be loaded. ${failureMessage(e)}`); },
     );
     // The creating principal is the default principal. Anyone else leaves it to the server: the firm's first principal.
     whoAmI().then(
@@ -217,12 +225,17 @@ function LiveCreateProjectSheet({ open, onClose, proposal }: { open: boolean; on
   // The PM's own time goes to the principal, so the principal is never the PM.
   const setPm = (id: string | null) => setForm((f) => ({ ...f, pm: id, principal: f.principal && f.principal === id ? null : f.principal }));
   const addingClient = form.client === NEW_CLIENT;
-  const template = LIVE_TEMPLATES.find((t) => t.name === form.template) ?? null;
+  const template = templates?.find((t) => t.id === form.template) ?? null;
+  // A studio whose templates are all archived still creates projects: with one phase named here.
+  const noTemplates = !proposal && templates != null && templates.length === 0;
+  const single = form.singlePhase.trim();
   const phaseList: { code: string; name: string; start?: string; end?: string; budget_hours?: number }[] = proposal
     ? phaseCodes(proposal.phases.map((p) => p.name)).map((code, i) => ({
       code, name: proposal.phases[i]?.name ?? code, start: proposal.phases[i]?.start, end: proposal.phases[i]?.end, budget_hours: proposal.phases[i]?.hours,
     }))
-    : (template?.phases ?? []).map(([code, name]) => ({ code, name }));
+    : noTemplates
+      ? (single ? [{ code: phaseCodes([single])[0]!, name: single }] : [])
+      : (template?.phases ?? []).map((p) => ({ code: p.code, name: p.name }));
   const scheduleOf = (code: string): PhaseSchedule => {
     if (form.schedule?.[code]) return form.schedule[code];
     const p = phaseList.find((x) => x.code === code);
@@ -232,14 +245,19 @@ function LiveCreateProjectSheet({ open, onClose, proposal }: { open: boolean; on
     setForm((f) => ({ ...f, schedule: { ...(f.schedule ?? {}), [code]: { ...scheduleOf(code), ...patch } } }));
   const scheduleProblem = phaseList.map((p) => ({ p, e: scheduleError(scheduleOf(p.code)) })).find((x) => x.e);
   const fixed = form.basis === 'fixed_percent';
-  const even = form.fee != null ? splitFee(form.fee, phaseList.length) : [];
+  // A template with default fee percents splits the fee by them; otherwise the fee is split evenly.
+  const byPercent = !proposal && !!template && template.phases.length > 0 && template.phases.every((p) => p.default_fee_pct != null);
+  const even = form.fee == null ? []
+    : (byPercent ? splitFeeByPercent(form.fee, template!.phases.map((p) => p.default_fee_pct)) : null) ?? splitFee(form.fee, phaseList.length);
   const phaseFee = (code: string, i: number): number | null => (form.phaseFees ? form.phaseFees[code] ?? null : even[i] ?? null);
   const feeSum = phaseList.reduce((s, p, i) => s + paise(phaseFee(p.code, i) ?? 0), 0) / 100;
   const feesMissing = phaseList.some((p, i) => phaseFee(p.code, i) == null);
   const pct = form.feePercent.trim() === '' ? null : Number(form.feePercent);
 
+  const detailErrs = detailsErrors(form.details);
   const errors: Record<string, string | undefined> = step === 0
     ? {
+      details: Object.values(detailErrs).some(Boolean) ? 'Fix the project details' : undefined,
       code: !form.code.trim() ? 'Enter a project code' : fieldError.code,
       name: !form.name.trim() ? 'Name the project' : undefined,
       client: !form.client ? 'Choose a client or add a new one' : undefined,
@@ -248,7 +266,8 @@ function LiveCreateProjectSheet({ open, onClose, proposal }: { open: boolean; on
     }
     : step === 1
       ? {
-        template: !proposal && !template ? 'Choose a template' : undefined,
+        template: !proposal && !noTemplates && !template ? 'Choose a template' : undefined,
+        singlePhase: noTemplates && !single ? 'Name the first phase' : undefined,
         fee: fixed && !(form.fee != null && form.fee > 0) ? 'Enter the contracted fee' : undefined,
         phaseFees: fixed && form.fee != null && phaseList.length
           ? feesMissing ? 'Enter a fee for every phase'
@@ -270,9 +289,27 @@ function LiveCreateProjectSheet({ open, onClose, proposal }: { open: boolean; on
     return { ...f, phaseFees: { ...base, [code]: v } };
   });
   const pickTemplate = (v: string) => {
-    const t = LIVE_TEMPLATES.find((x) => x.name === v);
-    setForm((f) => ({ ...f, template: v, basis: t?.method ?? f.basis, phaseFees: null, schedule: null }));
+    const t = templates?.find((x) => x.id === v);
+    setForm((f) => ({ ...f, template: v, basis: t?.billing_method ?? f.basis, phaseFees: null, schedule: null }));
   };
+  // An existing client's GSTIN and state are shown as stored; only a change to them is sent (it applies to every
+  // project of that client).
+  const storedClient = !addingClient ? clients?.find((c) => c.id === form.client) ?? null : null;
+  const details = (() => {
+    const d = wizardDetails(form.details);
+    if (!d || !storedClient) return d;
+    const out = { ...d };
+    if (out.client_gstin != null && out.client_gstin === (storedClient.gstin ?? null)) delete out.client_gstin;
+    if (out.client_state != null && out.client_state === (storedClient.state ?? null)) delete out.client_state;
+    return Object.keys(out).length ? out : undefined;
+  })();
+  const pickClient = (v: string | null) => setForm((f) => {
+    const c = v && v !== NEW_CLIENT ? clients?.find((x) => x.id === v) : null;
+    const wasStored = f.client && f.client !== NEW_CLIENT;
+    // Show the stored values of an existing client; moving away from one clears them.
+    const tax = c ? { gstin: c.gstin ?? '', state: c.state ?? null } : wasStored ? { gstin: '', state: null } : {};
+    return { ...f, client: v, details: { ...f.details, ...tax } };
+  });
 
   const body = (clientId: string): WizardProject => ({
     code: form.code.trim(), name: form.name.trim(), client_id: clientId, pm_id: form.pm ?? '', billing_method: form.basis,
@@ -290,6 +327,7 @@ function LiveCreateProjectSheet({ open, onClose, proposal }: { open: boolean; on
       };
     }),
     members: form.team.filter((id) => id !== form.pm).map((id) => ({ person_id: id, role: 'contributor' as const })),
+    ...(details ? { details } : {}),
   });
 
   const submit = async () => {
@@ -357,17 +395,43 @@ function LiveCreateProjectSheet({ open, onClose, proposal }: { open: boolean; on
           <FormSection>
             <TextField label="Project code" value={form.code} onChange={(e) => set('code', e.target.value)} error={err('code')} helper="For example PRJ-04" autoComplete="off" />
             <TextField label="Name" value={form.name} onChange={(e) => set('name', e.target.value)} error={err('name')} />
-            <Select label="Client" options={clientOptions} value={form.client} onChange={(v) => set('client', v)} error={err('client')} placeholder={clients ? 'Select' : 'Loading clients'} />
+            <Select label="Client" options={clientOptions} value={form.client} onChange={pickClient} error={err('client')} placeholder={clients ? 'Select' : 'Loading clients'} />
             {addingClient && <TextField label="New client name" value={form.newClient} onChange={(e) => set('newClient', e.target.value)} error={err('newClient')} helper="Saved when the project is created." />}
             <PersonPicker label="Project manager" people={managers} value={form.pm} onChange={setPm} error={err('pm')} helper="A project manager or a principal." />
           </FormSection>
         )}
+        {step === 0 && (form.showDetails
+          ? (
+            <DetailsFields
+              form={form.details}
+              set={(p) => setForm((f) => ({ ...f, details: { ...f.details, ...p } }))}
+              errors={tried ? detailErrs : {}}
+              clientNote={storedClient && (storedClient.gstin || storedClient.state) ? `${storedClient.name}’s stored GSTIN and state are shown. A change here applies to every project of this client.` : undefined}
+            />
+          )
+          : (
+            <div>
+              <Button variant="ghost" size="dense" onClick={() => setForm((f) => ({ ...f, showDetails: true }))}>Add site and client details</Button>
+              <p className="t-caption ink-2">Optional. Site address, built-up area, the client’s contact and GSTIN. They can also be added later on the project Overview.</p>
+            </div>
+          ))}
         {step === 1 && (
           <>
             <FormSection>
               {proposal
                 ? <p className="t-body-sm"><span className="t-numeric">{proposal.phases.length}</span> phases come from the accepted proposal.</p>
-                : <Select label="Phase template" options={LIVE_TEMPLATES.map((t) => ({ value: t.name, label: t.name }))} value={form.template} onChange={pickTemplate} error={err('template')} />}
+                : noTemplates ? (
+                  <TextField
+                    label="First phase" value={form.singlePhase} maxLength={120} onChange={(e) => setForm((f) => ({ ...f, singlePhase: e.target.value, phaseFees: null, schedule: null }))}
+                    error={err('singlePhase')} helper="Your studio has no phase templates in use, so the project starts with this one phase. Templates are in Settings, Templates."
+                  />
+                ) : (
+                  <Select
+                    label="Phase template" options={(templates ?? []).map((t) => ({ value: t.id, label: t.name }))} value={form.template} onChange={pickTemplate}
+                    error={err('template')} placeholder={templates ? 'Select' : 'Loading templates'}
+                    helper={templates && !templates.length ? 'Your studio has no templates in use. Add one in Settings, Templates.' : 'Your studio’s templates, from Settings, Templates.'}
+                  />
+                )}
               <Select label="Fee basis" options={FEE_BASES.map((b) => ({ value: b.value, label: b.label }))} value={form.basis} onChange={(v) => setForm((f) => ({ ...f, basis: v as FeeBasis }))} helper={basis?.helper} />
               {fixed && <MoneyField label="Contracted fee" value={form.fee} onChange={(v) => setForm((f) => ({ ...f, fee: v, phaseFees: null }))} error={err('fee')} helper="Split across the phases below. A principal authorizes progress against each phase’s fee." />}
               {form.basis === 'percent_construction' && <PercentField label="Fee percent" value={form.feePercent} onChange={(e) => set('feePercent', e.target.value)} error={err('feePercent')} helper="Optional. Milestones are billed as a principal authorizes them." />}
@@ -382,7 +446,7 @@ function LiveCreateProjectSheet({ open, onClose, proposal }: { open: boolean; on
                   {phaseError
                     ? <p className="field__error" role="alert">{phaseError}</p>
                     : <p className="t-caption ink-2">Phase fees add up to <span className="t-numeric">{formatINR(feeSum)}</span> of <span className="t-numeric">{formatINR(form.fee)}</span>.</p>}
-                  {form.phaseFees && <Button variant="ghost" size="dense" onClick={() => setForm((f) => ({ ...f, phaseFees: null }))}>Split evenly</Button>}
+                  {form.phaseFees && <Button variant="ghost" size="dense" onClick={() => setForm((f) => ({ ...f, phaseFees: null }))}>{byPercent ? 'Split by the template' : 'Split evenly'}</Button>}
                 </FormSection>
               )
               : <ul className="link-list">{phaseList.map((p) => <li key={p.code}><span>{p.name}</span><span className="t-numeric">{p.code}</span></li>)}</ul>)}
@@ -423,10 +487,11 @@ function LiveCreateProjectSheet({ open, onClose, proposal }: { open: boolean; on
               <dt>Client</dt><dd>{clientLabel}</dd>
               <dt>PM</dt><dd>{nameOf(form.pm)}</dd>
               <dt>Principal</dt><dd>{principalLabel}</dd>
-              <dt>Phases</dt><dd>{proposal ? `${phaseList.length} phases from the proposal` : template?.name ?? ''}</dd>
+              <dt>Phases</dt><dd>{proposal ? `${phaseList.length} phases from the proposal` : noTemplates ? `One phase, ${single}` : template?.name ?? ''}</dd>
               <dt>Fee basis</dt><dd>{basisLabel(form.basis)}</dd>
               <dt>Fee</dt><dd className="t-numeric">{feeText}</dd>
               <dt>Team</dt><dd>{form.team.length ? <AvatarGroup size={20} names={form.team.map(nameOf)} /> : 'The PM only'}</dd>
+              {details && <><dt>Details</dt><dd>{[details.site_address, details.city, details.pin_code, details.client_gstin && `GSTIN ${details.client_gstin}`].filter(Boolean).join(', ') || 'Added'}</dd></>}
             </dl>
           </FormSection>
         )}

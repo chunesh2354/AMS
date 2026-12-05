@@ -4,17 +4,20 @@
  *   PUT /phases/:id/progress  ETC and delivery (first, because the server keeps status in step with progress)
  *   PUT /phases/:id           status, owner, hours budget, name
  *   PUT /phases/:id/dates     start and end, both or neither, with cascade for the phase's tasks
+ *   PUT /phases/:id/opening   opening hours and billed, and the project's as-of date (moving in)
  */
 import { useState } from 'react';
 import { failureMessage } from '../../../api/live';
 import { savePhaseProgress, updatePhase, type PhasePatch } from '../../../api/live/project-tabs';
 import { HOURS_RANGE_ERROR, MAX_HOURS, PHASE_STATUSES, type LivePhase, type PhaseStatus } from '../../../api/live/projects';
 import { putPhaseDates } from '../../../api/live/schedule';
+import { saveOpeningBalance, type OpeningInput } from '../../../api/live/moving-in';
 import { Button } from '../../../ui/Button';
 import { Checkbox } from '../../../ui/Checkbox';
 import { DateField } from '../../../ui/DateField';
 import { Form, FormSection } from '../../../ui/Form';
 import { InlineAlert } from '../../../ui/InlineAlert';
+import { MoneyField } from '../../../ui/MoneyField';
 import { NumberField } from '../../../ui/NumberField';
 import { Select } from '../../../ui/Select';
 import { Sheet } from '../../../ui/Sheet';
@@ -68,11 +71,63 @@ const baseOf = (p: LivePhase): Base => ({
   status: p.status, ownerId: p.owner?.id ?? null, budget: p.budgetHours, name: p.name, etc: p.etc, delivery: p.delivery, dates: datesOf(p),
 });
 
+/** Opening hours: 0 to MAX_HOURS, at most two decimals. */
+const openingHoursError = (raw: string) => {
+  if (raw.trim() === '') return undefined;
+  const n = Number(raw);
+  if (!(Number.isFinite(n) && n >= 0 && n <= MAX_HOURS)) return HOURS_RANGE_ERROR;
+  return Math.abs(n * 100 - Math.round(n * 100)) > 1e-6 ? 'Use at most two decimals' : undefined;
+};
+const openingBilledError = (v: number | null) => {
+  if (v == null) return undefined;
+  if (!(Number.isFinite(v) && v >= 0)) return 'Enter an amount, zero or more';
+  return Math.abs(v * 100 - Math.round(v * 100)) > 1e-6 ? 'Use at most two decimals' : undefined;
+};
+
+/** What the Phases tab knows about the project's opening balances (moving in). */
+export type OpeningContext = { editable: boolean; asOf: string | null };
+
+/**
+ * The "Before Practice" fields: hours spent and fees invoiced on this phase before the studio used Practice, and the
+ * project's as-of date. Saved through PUT /phases/:id/opening.
+ */
+function OpeningFields({ hours, billed, asOf, onHours, onBilled, onAsOf, today, errors, fenced }: {
+  hours: string; billed: number | null; asOf: string | null; onHours: (v: string) => void; onBilled: (v: number | null) => void; onAsOf: (v: string | null) => void;
+  today: string; errors: { hours?: string; billed?: string }; fenced: boolean;
+}) {
+  return (
+    <>
+      <FormSection title="Before Practice" columns={2}>
+        <NumberField
+          label="Opening hours (h)" value={hours} onChange={(e) => onHours(e.target.value)} placeholder="0" error={errors.hours}
+          helper="Hours spent before Practice. They count as actual hours."
+        />
+        {fenced
+          ? <TextField label="Opening billed" value="Restricted" disabled helper="Fee figures are restricted for you." />
+          : <MoneyField label="Opening billed" value={billed} onChange={onBilled} placeholder="0" error={errors.billed} helper="Fees invoiced before Practice. They count as already billed." />}
+      </FormSection>
+      <FormSection>
+        <DateField label="Balances as of" value={asOf} onChange={onAsOf} today={today} max={today} placeholder="Not set" helper="One date for the whole project." />
+        {asOf && <div><Button variant="ghost" size="dense" onClick={() => onAsOf(null)}>Clear date</Button></div>}
+      </FormSection>
+    </>
+  );
+}
+
 /** The live Edit phase sheet. onSaved reloads the tab (also after a partial save, so the table shows what was kept). */
-export function LiveEditPhaseSheet({ phase, team, today, onClose, onSaved }: {
+export function LiveEditPhaseSheet({ phase, team, today, onClose, onSaved, opening, phaseEditable = true }: {
   phase: LivePhase | null; team: TeamOption[]; today: string; onClose: () => void; onSaved: () => void;
+  /** Opening balances: shown when editable. Absent: not offered. */
+  opening?: OpeningContext;
+  /** False when the viewer may set opening balances only (the sheet then shows just those). */
+  phaseEditable?: boolean;
 }) {
   const toast = useToast();
+  const withOpening = !!opening?.editable;
+  const [openHours, setOpenHours] = useState('');
+  const [openBilled, setOpenBilled] = useState<number | null>(null);
+  const [asOf, setAsOf] = useState<string | null>(null);
+  const [openBase, setOpenBase] = useState<{ hours: number; billed: number; asOf: string | null } | null>(null);
   const [shown, setShown] = useState<LivePhase | null>(null);
   const [base, setBase] = useState<Base | null>(null);
   const [status, setStatus] = useState('');
@@ -91,8 +146,12 @@ export function LiveEditPhaseSheet({ phase, team, today, onClose, onSaved }: {
     setShown(phase); setBase(b); setStatus(b.status); setOwner(b.ownerId); setName(b.name);
     setBudget(b.budget == null ? '' : String(b.budget)); setEtc(String(b.etc)); setDelivery(String(b.delivery));
     setDates(b.dates); setCascade(true); setTried(false); setFailure(null);
+    const o = { hours: phase.openingHours ?? 0, billed: phase.openingBilled ?? 0, asOf: opening?.asOf ?? null };
+    setOpenBase(o); setOpenHours(o.hours ? String(o.hours) : ''); setOpenBilled(Number.isFinite(o.billed) && o.billed ? o.billed : null); setAsOf(o.asOf);
   }
   if (!phase && shown) setShown(null);
+  // A fenced opening billed (the server sent Restricted) is shown as such and never sent back.
+  const billedFenced = !!openBase && !Number.isFinite(openBase.billed);
 
   // The owner choices: the project team, plus the current owner if they have left it.
   const options = [...team];
@@ -105,8 +164,19 @@ export function LiveEditPhaseSheet({ phase, team, today, onClose, onSaved }: {
     delivery: delivery.trim() === '' || !(Number(delivery) >= 0 && Number(delivery) <= 100) ? 'Enter 0 to 100' : undefined,
     dates: datesError(dates),
   };
-  const invalid = Object.values(errors).some(Boolean);
+  const openingErrors = { hours: withOpening ? openingHoursError(openHours) : undefined, billed: withOpening && !billedFenced ? openingBilledError(openBilled) : undefined };
+  const invalid = (phaseEditable && Object.values(errors).some(Boolean)) || Object.values(openingErrors).some(Boolean);
   const err = (k: keyof typeof errors) => (tried ? errors[k] : undefined);
+  /** The opening fields that changed, as PUT /phases/:id/opening takes them (null when none did). */
+  const openingChange = (): OpeningInput | null => {
+    if (!withOpening || !openBase) return null;
+    const out: OpeningInput = {};
+    const h = openHours.trim() === '' ? 0 : Number(openHours);
+    if (Math.round(h * 100) !== Math.round(openBase.hours * 100)) out.opening_hours = h;
+    if (!billedFenced && Math.round((openBilled ?? 0) * 100) !== Math.round(openBase.billed * 100)) out.opening_billed = openBilled ?? 0;
+    if (asOf !== openBase.asOf) out.as_of = asOf;
+    return Object.keys(out).length ? out : null;
+  };
 
   const save = async () => {
     if (!phase || !base) return;
@@ -126,7 +196,8 @@ export function LiveEditPhaseSheet({ phase, team, today, onClose, onSaved }: {
     if (budgetValue !== b.budget) patch.budget_hours = budgetValue;
     if (name.trim() !== b.name) patch.name = name.trim();
     const moved = dates.start !== b.dates.start || dates.end !== b.dates.end;
-    if (!progress && !Object.keys(patch).length && !moved) { onClose(); return; }
+    const openingInput = openingChange();
+    if (!progress && !Object.keys(patch).length && !moved && !openingInput) { onClose(); return; }
     setBusy(true); setFailure(null);
     let saved = false;
     try {
@@ -143,8 +214,14 @@ export function LiveEditPhaseSheet({ phase, team, today, onClose, onSaved }: {
         await putPhaseDates(phase.id, { start_date: dates.start, end_date: dates.end, cascade: b.dates.start && dates.start ? cascade : false });
         saved = true; b = { ...b, dates };
       }
-      const onlyProgress = !!progress && !Object.keys(patch).length && !moved;
-      toast({ variant: 'success', message: onlyProgress ? `${name.trim()} progress saved.` : `${name.trim()} saved.` });
+      if (openingInput) {
+        await saveOpeningBalance(phase.id, openingInput);
+        saved = true;
+        setOpenBase({ hours: openHours.trim() === '' ? 0 : Number(openHours), billed: billedFenced ? NaN : openBilled ?? 0, asOf });
+      }
+      const onlyProgress = !!progress && !Object.keys(patch).length && !moved && !openingInput;
+      const onlyOpening = !!openingInput && !progress && !Object.keys(patch).length && !moved;
+      toast({ variant: 'success', message: onlyProgress ? `${name.trim()} progress saved.` : onlyOpening ? `${name.trim()} opening balances saved.` : `${name.trim()} saved.` });
       onClose();
       onSaved();
     } catch (e) {
@@ -156,16 +233,17 @@ export function LiveEditPhaseSheet({ phase, team, today, onClose, onSaved }: {
   };
 
   const dirty = !!base && (status !== base.status || owner !== base.ownerId || name !== base.name || etc !== String(base.etc) || delivery !== String(base.delivery)
-    || budget !== (base.budget == null ? '' : String(base.budget)) || dates.start !== base.dates.start || dates.end !== base.dates.end);
+    || budget !== (base.budget == null ? '' : String(base.budget)) || dates.start !== base.dates.start || dates.end !== base.dates.end) || !!openingChange();
   const datesMoved = !!base && (dates.start !== base.dates.start || dates.end !== base.dates.end);
   return (
     <Sheet
-      open={!!phase} onClose={onClose} title="Edit phase" description={phase?.name} dirty={dirty && !busy} size={640}
-      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" loading={busy} onClick={() => { void save(); }}>Save phase</Button></>}
+      open={!!phase} onClose={onClose} title={phaseEditable ? 'Edit phase' : 'Opening balances'} description={phase?.name} dirty={dirty && !busy} size={640}
+      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" loading={busy} onClick={() => { void save(); }}>{phaseEditable ? 'Save phase' : 'Save balances'}</Button></>}
     >
       {failure && <InlineAlert variant="danger" title={failure} />}
       {phase && (
         <Form onSubmit={(e) => { e.preventDefault(); void save(); }}>
+          {phaseEditable && (<>
           <FormSection columns={2}>
             <TextField label="Name" value={name} onChange={(e) => setName(e.target.value)} error={err('name')} />
             <Select label="Status" options={PHASE_STATUSES.map((s) => ({ value: s, label: s }))} value={status} onChange={setStatus} />
@@ -184,6 +262,13 @@ export function LiveEditPhaseSheet({ phase, team, today, onClose, onSaved }: {
             <NumberField label="ETC (h)" value={etc} onChange={(e) => setEtc(e.target.value)} error={err('etc')} />
             <NumberField label="Delivery (%)" value={delivery} onChange={(e) => setDelivery(e.target.value)} error={err('delivery')} />
           </FormSection>
+          </>)}
+          {withOpening && (
+            <OpeningFields
+              hours={openHours} billed={openBilled} asOf={asOf} onHours={setOpenHours} onBilled={setOpenBilled} onAsOf={setAsOf} today={today}
+              errors={tried ? openingErrors : {}} fenced={billedFenced}
+            />
+          )}
         </Form>
       )}
     </Sheet>

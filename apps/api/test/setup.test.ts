@@ -3,7 +3,7 @@ import { ownerUrl } from '../src/dev/db';
 import { PLATFORM_DEMO_EMAIL, PLATFORM_DEMO_PASSWORD, seedPlatformAdmin } from '../src/dev/platform-admin';
 import { freshApp, type Fresh } from './helpers';
 
-const TEST_PORT = 54331;
+const TEST_PORT = Number(process.env.AMS_TEST_PG_PORT ?? 54331);
 let f: Fresh;
 beforeAll(async () => { f = await freshApp(); });
 afterAll(async () => { await f?.close(); });

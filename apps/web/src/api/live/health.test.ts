@@ -36,6 +36,21 @@ describe('project health helpers', () => {
     expect(compactINR(42000)).toBe('₹42,000');
   });
 
+  it('fees billed before Practice (moving in) are never counted as unpaid', () => {
+    const m = (n: number) => ({ amount: n.toFixed(2), currency: 'INR' });
+    const fee = { contracted: m(600000), authorized: m(300000), drafted: m(0), billed: m(250000), collected: m(40000), opening_billed: m(200000) };
+    expect(feeShares(fee)).toMatchObject({ billed: 250000, opening: 200000, unpaid: 10000 });
+    expect(feeShares({ ...fee, collected: m(0), billed: m(200000) })).toMatchObject({ opening: 200000, unpaid: 0 });
+    // An older server that sends no opening_billed: everything billed and not collected is unpaid, as before.
+    expect(feeShares({ ...fee, opening_billed: undefined })).toMatchObject({ opening: 0, unpaid: 210000 });
+    // The bar draws the opening part beside collected: 40,000 collected, 2,00,000 before Practice, 10,000 unpaid of 3,00,000.
+    const bar = feeShares(fee)!;
+    expect(bar.collectedPct).toBeCloseTo(13.33);
+    expect(bar.openingPct).toBeCloseTo(66.67);
+    expect(bar.billedPct - bar.collectedPct - bar.openingPct).toBeCloseTo(3.33);
+    expect(feeShares({ ...fee, opening_billed: undefined })!.openingPct).toBe(0);
+  });
+
   it('slip text reads On hold, None, No dates or days with the driver', () => {
     expect(slipText(base[2]).value).toBe('On hold');
     expect(slipText(base[1])).toEqual({ value: 'None', sub: 'on plan', late: false });

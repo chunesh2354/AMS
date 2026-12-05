@@ -10,7 +10,7 @@ import { formatINR } from '../../../ui/format';
 const paise = (v: number) => Math.round(v * 100);
 
 /** What is authorized on a phase already, in rupees: its fee cannot go below this. */
-export const authorizedFloor = (fee: number, authorizedPercent: number) => Math.round(fee * authorizedPercent) / 100;
+export const authorizedFloor = (fee: number, authorizedPercent: number, openingBilled = 0) => Math.max(Math.round(fee * authorizedPercent) / 100, openingBilled);
 
 /**
  * Checks a fee edit before it is sent: the contracted fee above zero, a fee for every phase, nothing below what is
@@ -68,13 +68,15 @@ export function ProjectFeesEditor({ code, mayEdit, onSaved }: { code: string; ma
   if (!phases || phases.some((p) => isRestricted(p.fee))) return null;
 
   const feeOf = (p: FeePlanPhase) => (isRestricted(p.fee) ? 0 : rupees(p.fee) ?? 0);
+  // Fees invoiced before Practice are billed already: a phase fee cannot go below them either (as the server checks).
+  const openingOf = (p: FeePlanPhase) => (p.opening_billed == null || isRestricted(p.opening_billed) ? 0 : rupees(p.opening_billed) ?? 0);
   const total = phases.reduce((s, p) => s + paise(feeOf(p)), 0) / 100;
   const startEdit = () => {
     setContracted(total > 0 ? total : null);
     setFees(Object.fromEntries(phases.map((p) => [p.phase_id, total > 0 ? feeOf(p) : null])));
     setTried(false); setServerError(null); setEditing(true);
   };
-  const rows = phases.map((p) => ({ name: p.name, fee: fees[p.phase_id] ?? null, floor: authorizedFloor(feeOf(p), p.authorized_percent) }));
+  const rows = phases.map((p) => ({ name: p.name, fee: fees[p.phase_id] ?? null, floor: authorizedFloor(feeOf(p), p.authorized_percent, openingOf(p)) }));
   const error = feeEditError(contracted, rows);
 
   const save = async () => {

@@ -93,4 +93,14 @@ describe('Project health view (live)', () => {
     open();
     expect(await screen.findByText('12 h, no budget')).toBeInTheDocument();
   });
+
+  it('a project moved in with fees billed before Practice does not show them as unpaid', async () => {
+    const fee = sample[0].fee as Exclude<HealthRow['fee'], { restricted: true }>;
+    reply = ok([{ ...sample[0], fee: { ...fee, opening_billed: { amount: '500000.00', currency: 'INR' } } }]);
+    open();
+    expect(await screen.findByText('₹27.3 L billed of ₹42.0 L, ₹5.0 L before Practice, ₹1.3 L unpaid')).toBeInTheDocument();
+    // The bar and its label say the same: the opening part is drawn on its own, not as billed and unpaid.
+    const bar = screen.getByRole('img', { name: 'Fee authorized ₹42.0 L, billed ₹27.3 L (₹5.0 L before Practice), collected ₹21.0 L' });
+    expect(bar.querySelector('.ph-fee__open')).not.toBeNull();
+  });
 });

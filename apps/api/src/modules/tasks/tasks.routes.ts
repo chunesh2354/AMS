@@ -11,6 +11,7 @@ import type { Tx } from '../../db/pool';
 import type { Api } from '../../http/api';
 import { findProject } from '../projects';
 import { localDate } from '../time/time.routes';
+import { submissionForTask, waitingText } from '../statutory/statutory.routes';
 
 /**
  * Project tasks (migration 010). A planner of the project (projects.plan for it: principal, operations, its PM or a
@@ -25,7 +26,7 @@ const TITLE_MAX = 200;
 const DESCRIPTION_MAX = 4000;
 const NOTE_MAX = 2000;
 /** Fields only a planner may change. The assignee may send status and note. */
-const PLANNER_FIELDS = ['title', 'description', 'phase_id', 'assignee_id', 'due_date', 'start_date', 'estimate_hours', 'priority', 'sort_order', 'add_to_team'] as const;
+const PLANNER_FIELDS = ['title', 'description', 'phase_id', 'assignee_id', 'due_date', 'start_date', 'estimate_hours', 'priority', 'sort_order', 'add_to_team', 'blocked_by_submission_id'] as const;
 const ESTIMATE_MAX = 99_999.99;
 
 export const bad = (field: string, message: string, code = 'invalid') => new ApiError(400, 'VALIDATION', message, [{ field, code }]);
@@ -36,11 +37,13 @@ export const LOGGED_SQL = `approval_state <> 'Amended'`;
 export const TASK_SQL = `
   select t.*, p.code as project_code, p.name as project_name, p.pm_id, p.principal_id,
     ph.code as phase_code, ph.name as phase_name, a.ref_code as assignee_ref, a.name as assignee_name, a.job_title as assignee_title,
+    ss.authority as waiting_authority, ss.kind as waiting_kind, ss.status as waiting_status,
     (select count(*) from task_note n where n.task_id = t.id)::int as note_count,
     (select count(*) from task s where s.parent_task_id = t.id)::int as subtask_count,
     coalesce((select sum(te.duration_hours) from time_entry te where te.task_id = t.id and te.${LOGGED_SQL}), 0) as logged_hours,
     coalesce((select sum(te.duration_hours) from time_entry te where te.task_id = t.id and ${ACTUAL_SQL.replace(/(approval_state|billing_state)/g, 'te.$1')}), 0) as approved_hours
-  from task t join project p on p.id = t.project_id left join phase ph on ph.id = t.phase_id left join person a on a.id = t.assignee_id`;
+  from task t join project p on p.id = t.project_id left join phase ph on ph.id = t.phase_id left join person a on a.id = t.assignee_id
+  left join statutory_submission ss on ss.id = t.blocked_by_submission_id`;
 
 export const mayPlan = (actor: Actor, projectId: string) => can(actor, 'projects.plan', { projectId });
 /** Who may see a task: its assignee, and anyone who can see its project. */
@@ -63,6 +66,11 @@ export function taskView(actor: Actor, r: any) {
     estimate_hours: hours(r.estimate_hours),
     logged_hours: hours(r.logged_hours),
     subtask_count: r.subtask_count,
+    // Statutory approvals (migration 018): the submission the task waits on. waiting_for is set until it is Approved (or the task is Done);
+    // the task's own status is never changed by it.
+    blocked_by_submission: r.blocked_by_submission_id ? { id: r.blocked_by_submission_id, authority: r.waiting_authority, kind: r.waiting_kind, status: r.waiting_status } : null,
+    // A Done task waits on nothing (as the waiting count and the approval notices already read it).
+    waiting_for: r.blocked_by_submission_id && r.waiting_status !== 'Approved' && r.status !== 'Done' ? waitingText(r.waiting_authority, r.waiting_kind) : null,
     status: r.status,
     priority: r.priority,
     sort_order: r.sort_order,
@@ -183,16 +191,17 @@ export async function createTask(tx: Tx, actor: Actor, firmId: string, p: any, b
       [parent ? parent.id : p.id],
     )).rows[0].n);
   const assignee = await checkAssignee(tx, actor, firmId, p, body.assignee_id, body.add_to_team === true);
+  const blockedBy = await submissionForTask(tx, p.id, body.blocked_by_submission_id);
 
   const id = (await tx.query(
     `insert into task (firm_id, project_id, phase_id, title, description, assignee_id, due_date, status, priority, sort_order, completed_at,
-       start_date, estimate_hours, parent_task_id, created_by, updated_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $8 = 'Done' then now() end, $11, $12, $13, $14, $14) returning id`,
-    [firmId, p.id, phaseId, title, description, assignee.id, due, status, priority, sort, start, estimate, parent?.id ?? null, actor.id],
+       start_date, estimate_hours, parent_task_id, created_by, updated_by, blocked_by_submission_id)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $8 = 'Done' then now() end, $11, $12, $13, $14, $14, $15) returning id`,
+    [firmId, p.id, phaseId, title, description, assignee.id, due, status, priority, sort, start, estimate, parent?.id ?? null, actor.id, blockedBy],
   )).rows[0].id as string;
   const audit_event_id = await audit(tx, actor, firmId, {
     recordType: 'task', recordId: id, action: 'create',
-    next: { project: p.code, title, assignee_id: assignee.id, start_date: start, due_date: due, estimate_hours: estimate, status, priority, ...(parent ? { parent_task_id: parent.id } : {}) },
+    next: { project: p.code, title, assignee_id: assignee.id, start_date: start, due_date: due, estimate_hours: estimate, status, priority, ...(blockedBy ? { blocked_by_submission_id: blockedBy } : {}), ...(parent ? { parent_task_id: parent.id } : {}) },
   });
   if (assignee.id) await audit(tx, actor, firmId, { recordType: 'task', recordId: id, action: 'assign', next: { assignee_id: assignee.id } });
   await tellAssignee(tx, actor, firmId, assignee.id, title, p.code, id);
@@ -324,6 +333,7 @@ export function taskRoutes({ get, post, put, del }: Api) {
       assignee_id: prev.assignee_id as string | null, due_date: prev.due_date as string | null, status: prev.status as string,
       priority: prev.priority as string, sort_order: prev.sort_order as number,
       start_date: prev.start_date as string | null, estimate_hours: (prev.estimate_hours == null ? null : Number(prev.estimate_hours)) as number | null,
+      blocked_by_submission_id: (prev.blocked_by_submission_id ?? null) as string | null,
     };
     // prev with the estimate as a number, so an unchanged estimate is not reported as a change.
     const before: Record<string, unknown> = { ...prev, estimate_hours: next.estimate_hours };
@@ -337,6 +347,7 @@ export function taskRoutes({ get, post, put, del }: Api) {
       if (body.due_date !== undefined) next.due_date = dueOf(body.due_date);
       if (body.start_date !== undefined) next.start_date = startOf(body.start_date);
       if (body.estimate_hours !== undefined) next.estimate_hours = estimateOf(body.estimate_hours);
+      if (body.blocked_by_submission_id !== undefined) next.blocked_by_submission_id = await submissionForTask(tx, prev.project_id, body.blocked_by_submission_id);
       assertDateOrder(next.start_date, next.due_date);
       if (body.priority !== undefined) next.priority = oneOf(body.priority, TASK_PRIORITIES, 'priority', 'Priority');
       if (body.sort_order !== undefined) next.sort_order = sortOf(body.sort_order) ?? prev.sort_order;
@@ -355,8 +366,8 @@ export function taskRoutes({ get, post, put, del }: Api) {
     await tx.query(
       `update task set title = $2, description = $3, phase_id = $4, assignee_id = $5, due_date = $6, status = $7, priority = $8, sort_order = $9,
          completed_at = case when $7 = 'Done' then coalesce(completed_at, now()) end, updated_by = $10, updated_at = now(),
-         start_date = $11, estimate_hours = $12 where id = $1`,
-      [prev.id, next.title, next.description, next.phase_id, next.assignee_id, next.due_date, next.status, next.priority, next.sort_order, actor.id, next.start_date, next.estimate_hours],
+         start_date = $11, estimate_hours = $12, blocked_by_submission_id = $13 where id = $1`,
+      [prev.id, next.title, next.description, next.phase_id, next.assignee_id, next.due_date, next.status, next.priority, next.sort_order, actor.id, next.start_date, next.estimate_hours, next.blocked_by_submission_id],
     );
     if (note) await tx.query('insert into task_note (firm_id, task_id, author_id, body, created_by) values ($1,$2,$3,$4,$3)', [firmId, prev.id, actor.id, note]);
 

@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { failureMessage } from '../../api/live';
-import { setProjectStatus, statusMoves, type ProjectPermissions, type StatusMove } from '../../api/live/projects';
+import { failureMessage, hoursOf } from '../../api/live';
+import { getFutureBookings, setProjectStatus, statusMoves, type FutureBookings, type ProjectPermissions, type StatusMove } from '../../api/live/projects';
 import { Button } from '../../ui/Button';
+import { Checkbox } from '../../ui/Checkbox';
+import { formatDate } from '../../ui/format';
 import { Form, FormSection } from '../../ui/Form';
 import { InlineAlert } from '../../ui/InlineAlert';
 import { Menu } from '../../ui/Menu';
@@ -17,6 +19,35 @@ const MAX_REASON = 500;
  */
 const ARCHIVE_HELPER = 'Archived projects leave Health, the overview, the studio timeline and the planning calendar, and take no new time or new allocations. They stay in the Projects list, and Restore brings one back.';
 
+/** "184 h", "7.5 h": whole hours without decimals. */
+const hoursText = (h: number) => `${Number.isInteger(h) ? h : Number(h.toFixed(2))} h`;
+
+/**
+ * The project's bookings from the studio's next Monday on, for the release checkbox. Null while loading, when there are
+ * none, or when the viewer may not plan the project (the server says 403): then no checkbox is offered.
+ */
+function useFutureBookings(code: string, move: StatusMove | null) {
+  const [found, setFound] = useState<{ key: StatusMove; bookings: FutureBookings } | null>(null);
+  useEffect(() => {
+    if (!move) return;
+    let live = true;
+    getFutureBookings(code)
+      .then((b) => { if (live) setFound({ key: move, bookings: b }); })
+      .catch(() => { /* no checkbox: nothing to release, or not this viewer's to release */ });
+    return () => { live = false; };
+  }, [code, move]);
+  const b = found && found.key === move ? found.bookings : null;
+  const h = b ? hoursOf(b.hours) ?? 0 : 0;
+  return b && h > 0 ? { ...b, hoursN: h } : null;
+}
+
+/** What the release checkbox removes, in words. */
+function releaseText(b: FutureBookings) {
+  const what = b.allocations === 1 ? 'the booking' : `${b.allocations} bookings`;
+  const who = b.people.length === 0 ? 'unassigned demand' : b.people.length === 1 ? b.people[0].name : `${b.people.length} people`;
+  return `Removes ${what} from the week of ${formatDate(b.from_week)} on, for ${who}, from the plan and from My schedule. Each person is told once. This week's bookings stay.`;
+}
+
 const DONE: Record<StatusMove['to'], string> = {
   Active: 'is active again', 'On hold': 'is on hold', 'Delivery complete': 'is marked delivery complete', Archived: 'is archived',
 };
@@ -29,7 +60,10 @@ function ReasonSheet({ code, move, onClose, onDone }: { code: string; move: Stat
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [shown, setShown] = useState<StatusMove | null>(null);
-  if (move && move !== shown) { setShown(move); setReason(''); setTried(false); setFailure(null); }
+  // Release future bookings: on by default when archiving, off when putting on hold.
+  const [release, setRelease] = useState(false);
+  const bookings = useFutureBookings(code, move);
+  if (move && move !== shown) { setShown(move); setReason(''); setTried(false); setFailure(null); setRelease(move.to === 'Archived'); }
   if (!move && shown) setShown(null);
   const text = reason.trim();
   const error = !text ? (move?.to === 'Archived' ? 'Say why the project is archived' : 'Say why the project is on hold')
@@ -39,8 +73,10 @@ function ReasonSheet({ code, move, onClose, onDone }: { code: string; move: Stat
     if (error) { setTried(true); return; }
     setBusy(true); setFailure(null);
     try {
-      await setProjectStatus(code, { status: move.to, reason: text });
-      toast({ variant: 'success', message: `${code} ${DONE[move.to]}.` });
+      const releasing = !!bookings && release;
+      const r = await setProjectStatus(code, { status: move.to, reason: text, releaseBookings: releasing });
+      const freed = r.released ? hoursOf(r.released.hours) ?? 0 : 0;
+      toast({ variant: 'success', message: `${code} ${DONE[move.to]}.${releasing ? ` ${hoursText(freed)} of future bookings released.` : ''}` });
       onClose();
       onDone();
     } catch (e) {
@@ -58,9 +94,16 @@ function ReasonSheet({ code, move, onClose, onDone }: { code: string; move: Stat
         <FormSection>
           <TextArea
             label="Reason" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={MAX_REASON}
-            helper={archive ? ARCHIVE_HELPER : 'Shown on the project and told to the team. Allocations are kept.'}
+            helper={archive ? ARCHIVE_HELPER : `Shown on the project and told to the team.${bookings && release ? '' : ' Allocations are kept.'}`}
             error={tried ? error : undefined}
           />
+          {bookings && (
+            <Checkbox
+              label={`Release future bookings (${hoursText(bookings.hoursN)})`}
+              description={releaseText(bookings)}
+              checked={release} onChange={(e) => setRelease(e.target.checked)}
+            />
+          )}
         </FormSection>
       </Form>
     </Sheet>

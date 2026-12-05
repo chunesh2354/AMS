@@ -123,7 +123,7 @@ describe('live Log time sheet', () => {
     vi.setSystemTime(new Date('2026-11-09T20:00:00Z')); // 01:30 on 10 Nov in Bengaluru
     handler = (url) => {
       if (url.endsWith('/me')) return ME(['staff'], {});
-      if (url.endsWith('/projects')) return list([{ id: 'prj-1', code: 'HW-01', name: 'Harbour Pavilion', phases: [{ id: 'ph-1', name: 'Concept' }] }]);
+      if (url.endsWith('/me/time/options')) return list([{ id: 'prj-1', code: 'HW-01', name: 'Harbour Pavilion', phases: [{ id: 'ph-1', name: 'Concept' }] }]);
       if (url.endsWith('/internal-categories')) return list([]);
       if (url.endsWith('/timers/active')) return { status: 200, body: { active: null } };
       return undefined;
@@ -153,7 +153,13 @@ describe('Settings > Rates', () => {
     expect(keys(viewer(['operations'], { 'people.manage': 'firm' }))).toContain('profile');
     expect(keys(viewer(['operations'], { 'rates.bill.manage': 'firm' }))).toContain('rates'); // a granted operations person
     expect(keys(viewer(['pm'], { 'rates.cost.view': 'firm' }))).toEqual(['rates']);
-    expect(keys(viewer(['principal'], PRINCIPAL_CAPS))).toHaveLength(10);
+    // Approvals and Templates follow the server: Approvals needs firm.settings.manage firm-wide; Templates needs that or
+    // projects.create to read (read-only without firm.settings.manage). This principal fixture holds neither.
+    expect(keys(viewer(['principal'], PRINCIPAL_CAPS))).toEqual(['profile', 'permissions', 'accounts', 'rates', 'calendars', 'work-categories', 'approval-policies', 'integrations', 'imports']);
+    expect(keys(viewer(['principal'], { ...PRINCIPAL_CAPS, 'firm.settings.manage': 'firm', 'projects.create': 'firm' }))).toHaveLength(11);
+    expect(keys(viewer(['operations'], { 'projects.create': 'firm' }))).toContain('templates');
+    expect(keys(viewer(['operations'], { 'projects.create': 'firm' }))).not.toContain('approvals');
+    expect(keys(viewer(['operations'], { 'people.manage': 'firm' }))).not.toContain('templates');
     expect(keys(viewer(['pm'], {}))).toEqual([]);
     // A project-scoped grant does not open the firm rate card, which the server also refuses.
     expect(keys(viewer(['pm'], { 'rates.bill.manage': 'scoped' }))).toEqual([]);

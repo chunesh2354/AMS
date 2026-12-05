@@ -11,9 +11,10 @@ import { hasTwoDecimals, isoDate, isUuid, required, uuidParam } from '../../http
 import { findProject } from '../projects/projects.routes';
 import { actsWith } from '../approvals/approvals.routes';
 import {
-  DEFAULT_WEEKS, MAX_WEEKS, isMonday, loadAllocations, round2, studioClock, weekLoad, weeklyAvailability, weekStarts,
+  COUNTS_IN_LOAD, DEFAULT_WEEKS, MAX_WEEKS, isMonday, loadAllocations, round2, studioClock, weekLoad, weeklyAvailability, weekStarts,
   type AllocationRow, type LeaveRef, type PlanView, type WeekAvailability,
 } from './availability';
+import { futureBookings } from './release';
 
 /**
  * Resource planning (spec F03 capacity, F08 staffing). Hours from availability.ts, the one capacity definition.
@@ -263,11 +264,11 @@ async function overallocationCheck(tx: Tx, next: { person_id: string | null; wee
   if (!next.person_id || next.state !== 'confirmed') return null;
   const avail = (await weeklyAvailability(tx, [next.person_id], next.week_start, 1)).get(next.person_id)![0];
   const others = Number((await tx.query(
-    `select coalesce(sum(hours), 0) as h from allocation where person_id = $1 and week_start = $2 and state = 'confirmed' and ($3::uuid is null or id <> $3)`,
+    `select coalesce(sum(hours), 0) as h from allocation a where person_id = $1 and week_start = $2 and state = 'confirmed' and ($3::uuid is null or id <> $3) and ${COUNTS_IN_LOAD('a')}`,
     [next.person_id, next.week_start, exceptId ?? null],
   )).rows[0].h);
   const before = Number((await tx.query(
-    `select coalesce(sum(hours), 0) as h from allocation where person_id = $1 and week_start = $2 and state = 'confirmed'`, [next.person_id, next.week_start],
+    `select coalesce(sum(hours), 0) as h from allocation a where person_id = $1 and week_start = $2 and state = 'confirmed' and ${COUNTS_IN_LOAD('a')}`, [next.person_id, next.week_start],
   )).rows[0].h);
   const after = round2(others + next.hours);
   const over = round2(after - avail.available);
@@ -297,7 +298,7 @@ async function loadDraft(tx: Tx, id: string) {
   return { ...r, hours: Number(r.hours) };
 }
 async function oneView(tx: Tx, actor: Actor, id: string) {
-  const [row] = await loadAllocations(tx, 'draft', { fromWeek: '0001-01-01', toWeek: '9999-12-31', ids: [id] });
+  const [row] = await loadAllocations(tx, 'draft', { fromWeek: '0001-01-01', toWeek: '9999-12-31', ids: [id], includeArchived: true });
   return allocationView(actor, row, 'draft', await publishedById(tx, [id]));
 }
 
@@ -339,7 +340,7 @@ export function planningRoutes({ get, post, put, del }: Api) {
        where (($1::uuid is null and pe.employment_state = 'Active' and pe.login_state <> 'Revoked')
            or ($1::uuid is not null and (exists (select 1 from project_membership m where m.project_id = $1 and m.person_id = pe.id)
                                          or pe.id = (select pm_id from project where id = $1)))
-           or exists (select 1 from ${table} a where a.person_id = pe.id and a.week_start between $2 and $3 and ($1::uuid is null or a.project_id = $1)))
+           or exists (select 1 from ${table} a where a.person_id = pe.id and a.week_start between $2 and $3 and ($1::uuid is null or a.project_id = $1) and ${COUNTS_IN_LOAD('a')}))
        order by pe.ref_code`,
       [project?.id ?? null, w.fromWeek, w.toWeek],
     )).rows;
@@ -397,15 +398,18 @@ export function planningRoutes({ get, post, put, del }: Api) {
     if (view === 'draft' && !seesDrafts(actor)) throw new ApiError(403, 'FORBIDDEN_CAPABILITY', 'Unpublished allocations are for planners. Ask for view=published.', [], { capability: 'projects.plan' });
     const visible = visibleProjects(actor);
     let projectIds: string[] | undefined = visible === 'all' ? undefined : visible;
+    let includeArchived = false;
     if (query.project != null && query.project !== '') {
       const p = await findProject(tx, String(query.project));
       assertProjectVisible(actor, p.id);
       projectIds = [p.id];
+      // A project's own listing keeps its allocations even when archived; the studio-wide list leaves them out.
+      includeArchived = true;
     }
     let personIds: string[] | undefined;
     if (query.person != null && query.person !== '') personIds = [(await findPerson(tx, String(query.person))).id];
     if (projectIds && !projectIds.length) return { view, from: w.fromWeek, to: w.to, ...list(req, []) };
-    const rows = await loadAllocations(tx, view, { fromWeek: w.fromWeek, toWeek: w.toWeek, projectIds, personIds });
+    const rows = await loadAllocations(tx, view, { fromWeek: w.fromWeek, toWeek: w.toWeek, projectIds, personIds, includeArchived });
     const published = view === 'draft' ? await publishedById(tx, rows.map((r) => r.id)) : undefined;
     return { view, from: w.fromWeek, to: w.to, ...list(req, rows.map((r) => allocationView(actor, r, view, published))) };
   });
@@ -443,6 +447,9 @@ export function planningRoutes({ get, post, put, del }: Api) {
     assertProjectVisible(actor, prev.project_id);
     authorize(actor, 'projects.plan', { projectId: prev.project_id });
     const p = await findProject(tx, prev.project_id);
+    // As POST: nothing is planned on an archived project (its bookings no longer count, so no check could be right).
+    // Deleting one stays possible.
+    if (p.status === 'Archived') throw ruleError('PROJECT_CLOSED', `${p.code} is archived. Nothing can be planned on it.`);
     if (body.project_id != null && body.project_id !== prev.project_id && body.project_id !== p.code) {
       throw bad('project_id', 'An allocation stays on its project. Delete it and add one on the other project.', 'immutable');
     }
@@ -494,6 +501,22 @@ export function planningRoutes({ get, post, put, del }: Api) {
     });
     // A published allocation stays on My schedule until the next publish of its project.
     return { id: prev.id, deleted: true, removed_on_publish: wasPublished, audit_event_id };
+  });
+
+  /**
+   * The project's bookings from the studio's next Monday on (draft and published plan): what PUT /projects/:code/status
+   * with release_bookings: true would remove. For planners of the project (projects.plan), like the release itself.
+   */
+  get('/projects/:code/future-bookings', async ({ tx, actor, params }) => {
+    const p = await findProject(tx, String(params.code ?? ''));
+    assertProjectVisible(actor, p.id);
+    authorize(actor, 'projects.plan', { projectId: p.id });
+    const f = await futureBookings(tx, p.id);
+    return {
+      project: { id: p.id, code: p.code, status: p.status },
+      from_week: f.from_week, hours: hours(f.hours), allocations: f.allocations,
+      people: f.people.map((x) => ({ id: x.id, ref_code: x.ref_code, name: x.name, hours: hours(x.hours) })),
+    };
   });
 
   /** What a publish would change: the drafts that differ from the published plan, on the projects the actor plans. */

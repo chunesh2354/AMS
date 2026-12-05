@@ -17,7 +17,11 @@ import { TextArea } from '../../ui/TextArea';
 import { useToast } from '../../ui/Toast';
 import { formatDuration } from '../../ui/format';
 
-export type LogTimePrefill = { phaseId?: string; taskId?: string };
+/**
+ * What the sheet opens with. `mode: 'timer'` (the top-bar Start timer) asks only what the time is for and starts a
+ * timer: no duration, nothing logged until the timer stops. The default logs a duration.
+ */
+export type LogTimePrefill = { phaseId?: string; taskId?: string; mode?: 'log' | 'timer' };
 
 const mockProjects = getProjectPhaseOptions();
 
@@ -35,11 +39,14 @@ export const tasksOfPhase = (tasks: LiveTask[], phaseId: string | null, keep: st
 /**
  * Section 9.3. Mock: nothing is saved; saving only confirms. Live: POST /time-entries, with task_id when a task of
  * the chosen phase is picked (tasks from GET /projects/:code/tasks). Mock offers the sample tasks.
+ * Live, the picker offers only what the person can log on (GET /me/time/options). In timer mode the sheet is
+ * "Start timer": POST /timers/start with the project phase (and task) or internal category, and nothing else.
  */
 export function LogTimeSheet({ open, onClose, prefill }: { open: boolean; onClose: () => void; prefill?: LogTimePrefill }) {
   const { viewer } = useSession();
   const timer = useTimer();
   const toast = useToast();
+  const timerMode = prefill?.mode === 'timer';
   const [phase, setPhase] = useState<string | null>(null);
   const [task, setTask] = useState<string | null>(null);
   const [minutes, setMinutes] = useState<number | null>(null);
@@ -48,9 +55,12 @@ export function LogTimeSheet({ open, onClose, prefill }: { open: boolean; onClos
   const [note, setNote] = useState('');
   const [tried, setTried] = useState(false);
   const [projects, setProjects] = useState<ProjectPhaseOption[]>(isLive ? [] : mockProjects);
+  const [loaded, setLoaded] = useState(!isLive);
   const [saving, setSaving] = useState(false);
   const [liveTasks, setLiveTasks] = useState<{ code: string; tasks: LiveTask[] } | null>(null);
-  useEffect(() => { if (isLive && open) getPhaseOptions().then(setProjects, (e) => toast({ variant: 'danger', message: failureMessage(e) })); }, [open, toast]);
+  useEffect(() => {
+    if (isLive && open) getPhaseOptions().then((p) => { setProjects(p); setLoaded(true); }, (e) => toast({ variant: 'danger', message: failureMessage(e) }));
+  }, [open, toast]);
   const phaseLabel = (id: string | null) => phaseLabelIn(projects, id);
 
   useEffect(() => {
@@ -72,40 +82,58 @@ export function LogTimeSheet({ open, onClose, prefill }: { open: boolean; onClos
   const liveOptions = useMemo(() => (code && liveTasks?.code === code ? tasksOfPhase(liveTasks.tasks, phase, task) : []), [code, liveTasks, phase, task]);
   const tasks = useMemo(() => (isLive ? [] : TASKS).filter((t) => current && t.project === current.code && t.phase === current.name && (t.ownerId === viewer.id || t.id === task)), [current, viewer.id, task]);
   const longDay = (minutes ?? 0) > 12 * 60;
-  const errors = { phase: !phase ? 'Choose a project and phase' : undefined, minutes: !minutes ? 'Enter the time spent' : undefined, date: !date ? 'Choose a date' : undefined };
-  const save = (startTimer_: boolean) => {
+  // A prefilled phase the person cannot log on (not on the team, archived, cancelled) is not among the options.
+  const phaseError = !phase ? 'Choose a project and phase' : !current ? (loaded ? 'You cannot log time on this phase. Choose another.' : 'Loading your projects') : undefined;
+  const errors = {
+    phase: phaseError,
+    minutes: !timerMode && !minutes ? 'Enter the time spent' : undefined,
+    date: !timerMode && !date ? 'Choose a date' : undefined,
+  };
+  /** The classification and label of what was chosen, with the task when one of this phase is picked. */
+  const chosen = () => {
+    const cls = classification(phase!);
+    // A task picked for this phase goes with the time; a task left over from another phase never does.
+    const onTask = task && liveOptions.some((t) => t.id === task) ? liveOptions.find((t) => t.id === task)! : null;
+    return { body: onTask ? { ...cls, task_id: onTask.id } : cls, label: onTask ? `${current!.label} · ${onTask.title}` : current!.label };
+  };
+  const startOnly = () => {
+    if (errors.phase) { setTried(true); return; }
+    if (!isLive) { timer.start(current!.label); toast({ variant: 'success', message: `Timer started on ${current!.label}. Nothing is saved in this demo.` }); onClose(); return; }
+    if (saving) return;
+    const { body, label } = chosen();
+    setSaving(true);
+    startTaskTimer(body)
+      .then(() => { timer.start(label); toast({ variant: 'success', message: `Timer started on ${label}. The time is logged when you stop it.` }); onClose(); }, (e) => toast({ variant: 'danger', message: failureMessage(e) }))
+      .finally(() => setSaving(false));
+  };
+  const save = () => {
     if (errors.phase || errors.minutes || errors.date) { setTried(true); return; }
     if (isLive) {
       if (saving) return;
-      const cls = classification(phase!);
-      // A task picked for this phase goes with the time; a task left over from another phase never does.
-      const onTask = task && liveOptions.some((t) => t.id === task) ? liveOptions.find((t) => t.id === task)! : null;
-      const withTask = onTask ? { ...cls, task_id: onTask.id } : cls;
-      const label = onTask ? `${current!.label} · ${onTask.title}` : current!.label;
+      const { body, label } = chosen();
       setSaving(true);
-      logTaskTime({ service_date: date!, duration_hours: Number((minutes! / 60).toFixed(2)), note: note.trim() || undefined, ...withTask })
-        .then(() => (startTimer_ ? startTaskTimer(withTask) : null))
-        .then(() => { toast({ variant: 'success', message: `Logged ${formatDuration(minutes!)} on ${label}.` }); if (startTimer_) timer.start(label); onClose(); }, (e) => toast({ variant: 'danger', message: failureMessage(e) }))
+      logTaskTime({ service_date: date!, duration_hours: Number((minutes! / 60).toFixed(2)), note: note.trim() || undefined, ...body })
+        .then(() => { toast({ variant: 'success', message: `Logged ${formatDuration(minutes!)} on ${label}.` }); onClose(); }, (e) => toast({ variant: 'danger', message: failureMessage(e) }))
         .finally(() => setSaving(false));
       return;
     }
     toast({ variant: 'success', message: `Logged ${formatDuration(minutes!)} on ${current!.label}. Nothing is saved in this demo.` });
-    if (startTimer_) timer.start(current!.label);
     onClose();
   };
+  const submit = timerMode ? startOnly : save;
   return (
     <Sheet
-      open={open} onClose={onClose} title="Log time" dirty={!!minutes || note !== ''}
+      open={open} onClose={onClose} title={timerMode ? 'Start timer' : 'Log time'} dirty={!timerMode && (!!minutes || note !== '')}
+      description={timerMode ? 'Choose what you are working on. The time is logged when you stop the timer.' : undefined}
       footer={(
         <>
-          {tried && <span className="form__summary" role="status">Fix the highlighted fields to save</span>}
+          {tried && <span className="form__summary" role="status">{timerMode ? 'Choose what the timer is for' : 'Fix the highlighted fields to save'}</span>}
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => save(true)}>Save and start timer</Button>
-          <Button variant="primary" onClick={() => save(false)}>Save</Button>
+          <Button variant="primary" onClick={submit} disabled={saving}>{timerMode ? 'Start timer' : 'Save'}</Button>
         </>
       )}
     >
-      <Form onSubmit={(e) => { e.preventDefault(); save(false); }}>
+      <Form onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <FormSection>
           <ProjectPhasePicker label="Project and phase" projects={projects} recent={isLive ? [] : ['p1-concept', 'p1-wd']} value={phase} onChange={(v) => { setPhase(v); setTask(null); }} error={tried ? errors.phase : undefined} />
           {!isLive && <Select label="Task" helper="Optional" options={tasks.map((t) => ({ value: t.id, label: t.title }))} value={task} onChange={setTask} />}
@@ -115,9 +143,13 @@ export function LogTimeSheet({ open, onClose, prefill }: { open: boolean; onClos
               options={[{ value: '', label: 'No task' }, ...liveOptions.map((t) => ({ value: t.id, label: t.title }))]} value={task ?? ''} onChange={(v) => setTask(v || null)}
             />
           )}
-          <DurationField label="Duration (h:mm)" minutes={minutes} onChange={setMinutes} error={tried ? errors.minutes : undefined} helper={longDay ? 'Over 12 h goes to your approver as an exception.' : undefined} />
-          <DateField label="Date" value={date} onChange={setDate} today={defaultLogDate(isLive, timeZone)} error={tried ? errors.date : undefined} />
-          <TextArea label="Note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
+          {!timerMode && (
+            <>
+              <DurationField label="Duration (h:mm)" minutes={minutes} onChange={setMinutes} error={tried ? errors.minutes : undefined} helper={longDay ? 'Over 12 h goes to your approver as an exception.' : undefined} />
+              <DateField label="Date" value={date} onChange={setDate} today={defaultLogDate(isLive, timeZone)} error={tried ? errors.date : undefined} />
+              <TextArea label="Note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
+            </>
+          )}
         </FormSection>
       </Form>
     </Sheet>

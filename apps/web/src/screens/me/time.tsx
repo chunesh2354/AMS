@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { getProjectPhaseOptions, getTimesheet, type TimesheetLineData } from '../../api';
 import { useResource } from '../../api/useResource';
-import { apiFetch, failureMessage, isLive } from '../../api/live';
-import { cellDate, classification, correctEntry, getPhaseOptions, stopTimer, submitWeek, type LiveLineMeta } from '../../api/live/time';
+import { apiFetch, failureMessage, hoursOf, isLive } from '../../api/live';
+import { TIME_CHANGED, announceTimeChanged, cellDate, classification, correctEntry, getPhaseOptions, stopTimer, submitWeek, type LiveLineMeta } from '../../api/live/time';
 import { getMyTimeWithTasks, putTaskCell, startTaskTimer, type LiveTimesheetWithTasks } from '../../api/live/tasks';
 import type { ProjectPhaseOption } from '../../ui/ProjectPhasePicker';
 import { useOverlays } from '../../app/overlays';
@@ -23,13 +23,19 @@ import { TextArea } from '../../ui/TextArea';
 import { TimerPill } from '../../ui/TimerPill';
 import { TimesheetGrid } from '../../ui/TimesheetGrid';
 import { useToast } from '../../ui/Toast';
-import { formatHours } from '../../ui/format';
+import { formatDate, formatHours } from '../../ui/format';
 import type { Status } from '../../ui/status-colors';
 import { StopTimerSheet, timerNeedsHours, type TimerNeedsHours } from '../shared/stop-timer-sheet';
 
 const LONG: Record<string, string> = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday' };
 const mockProjects = getProjectPhaseOptions();
 const phaseInfoIn = (projects: ProjectPhaseOption[], id: string | null) => projects.flatMap((p) => p.phases.map((ph) => ({ id: ph.id, name: ph.name, project: `${p.code} ${p.name}` }))).find((x) => x.id === id);
+
+/** Local `new:<phase>` lines the server does not have yet (its key is the phase id, or the category id without `cat:`). */
+function keptNewLines(local: TimesheetLineData[], server: TimesheetLineData[]) {
+  const keys = new Set(server.map((l) => l.id));
+  return local.filter((l) => l.id.startsWith('new:') && !keys.has(l.id.slice(4).replace(/^cat:/, '')));
+}
 
 export function MyTimeScreen() {
   const { viewer } = useSession();
@@ -63,7 +69,26 @@ export function MyTimeScreen() {
   const [corrReason, setCorrReason] = useState('');
   const [tried, setTried] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
-  useEffect(() => { if (data) { setLines(data.lines); setStatus(data.status); setShowErrors(false); setServerError(null); } }, [data]);
+  // A line added here with no hours yet exists only on this page (`new:<phase>`). A reload of the same week (a timer
+  // started, time logged elsewhere) keeps it until the server has a line for it; another week starts afresh.
+  const shownPeriod = useRef<string | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    const period = isLive ? (data as LiveTimesheetWithTasks).period : null;
+    const sameWeek = period != null && shownPeriod.current === period;
+    shownPeriod.current = period;
+    // A week the server now holds as submitted or approved (every line locked) takes no new lines: an empty one kept
+    // here would leave the week editable and hide Request correction.
+    const serverLocked = data.lines.length > 0 && data.lines.every((l) => l.state === 'locked');
+    setLines((ls) => (sameWeek && !serverLocked ? [...data.lines, ...keptNewLines(ls, data.lines)] : data.lines));
+    setStatus(data.status); setShowErrors(false); setServerError(null);
+  }, [data]);
+  // Every time write (here, the Log time sheet, the top-bar timer, a task's Log time) announces itself: read again.
+  useEffect(() => {
+    if (!isLive) return undefined;
+    window.addEventListener(TIME_CHANGED, retry);
+    return () => window.removeEventListener(TIME_CHANGED, retry);
+  }, [retry]);
 
   const days = useMemo(() => data?.days ?? [], [data]);
   const locked = lines.length > 0 && lines.every((l) => l.state === 'locked');
@@ -81,7 +106,7 @@ export function MyTimeScreen() {
       const m = metaOf(id);
       const cls = lineCls(id);
       const body = cls ?? { entry_id: m?.entries.find((e) => e.service_date.slice(0, 10) === cellDate(live.period, c))?.id };
-      putTaskCell({ service_date: cellDate(live.period, c), duration_hours: h, ...body }).then(retry, (e) => toast({ variant: 'danger', message: failureMessage(e) }));
+      putTaskCell({ service_date: cellDate(live.period, c), duration_hours: h, ...body }).catch((e) => toast({ variant: 'danger', message: failureMessage(e) }));
       return;
     }
     mockChange(id, c, h);
@@ -92,7 +117,7 @@ export function MyTimeScreen() {
     if (live) {
       setServerError(null);
       submitWeek(live.period).then(
-        (r) => { toast({ variant: 'success', message: `Week submitted with ${formatHours(total)}. ${r.approval_request_ids.length} approval ${r.approval_request_ids.length === 1 ? 'request' : 'requests'} sent.` }); retry(); },
+        (r) => { toast({ variant: 'success', message: `Week submitted with ${formatHours(total)}. ${r.approval_request_ids.length} approval ${r.approval_request_ids.length === 1 ? 'request' : 'requests'} sent.` }); },
         (e) => { const d = (e as { details?: unknown[] }).details ?? []; setServerError(`${failureMessage(e)}${d.length ? ` (${d.length} ${d.length === 1 ? 'entry' : 'entries'})` : ''}`); },
       );
       return;
@@ -108,7 +133,7 @@ export function MyTimeScreen() {
       const cls = classification(phase);
       if (picking?.lineId) {
         const m = metaOf(picking.lineId);
-        Promise.all((m?.entries ?? []).map((e) => apiFetch(`/time-entries/${e.id}`, { method: 'PUT', body: cls }))).then(retry, (e) => toast({ variant: 'danger', message: failureMessage(e) }));
+        Promise.all((m?.entries ?? []).map((e) => apiFetch(`/time-entries/${e.id}`, { method: 'PUT', body: cls }))).then(announceTimeChanged, (e) => toast({ variant: 'danger', message: failureMessage(e) }));
       } else {
         const id = `new:${phase}`;
         setExtraMeta((x) => ({ ...x, [id]: { phaseId: cls.phase_id ?? null, internalCategoryId: cls.internal_category_id ?? null, entries: [] } }));
@@ -122,10 +147,10 @@ export function MyTimeScreen() {
     setPicking(null);
   };
   const saveCorrection = () => {
-    if (!corrLine || !corrMinutes || !corrReason.trim()) { setTried(true); return; }
+    if (!corrLine || corrMinutes == null || !corrReason.trim()) { setTried(true); return; }
     if (live) {
       correctEntry(corrLine, { duration_hours: Number((corrMinutes / 60).toFixed(2)), reason: corrReason.trim() }).then(
-        () => { toast({ variant: 'success', message: 'Correction sent to your approver.' }); setCorrecting(false); retry(); },
+        () => { toast({ variant: 'success', message: 'Correction sent to your approver.' }); setCorrecting(false); },
         (e) => toast({ variant: 'danger', message: failureMessage(e) }),
       );
       return;
@@ -135,9 +160,19 @@ export function MyTimeScreen() {
   };
   const openPicker = (lineId: string | null) => { setPhase(null); setTried(false); setPicking({ lineId }); };
   const readOnlyWeek = locked;
-  const corrOptions = live
-    ? lines.flatMap((l) => (metaOf(l.id)?.entries ?? []).filter((e) => e.approval_state === 'Submitted' || e.approval_state === 'Approved').map((e) => ({ value: e.id, label: `${l.title}, ${e.service_date.slice(0, 10)}` })))
-    : lines.map((l) => ({ value: l.id, label: l.title }));
+  // Only approved time can be corrected (submitted time is still with the approver, who can return it instead).
+  // Each option carries the total its work stands at now, which the correction replaces.
+  const corrEntries = live
+    ? lines.flatMap((l) => (metaOf(l.id)?.entries ?? []).filter((e) => e.approval_state === 'Approved').map((e) => ({
+      value: e.id, total: hoursOf(e.total_hours ?? e.duration_hours), title: l.title, date: e.service_date.slice(0, 10),
+    }))).map(({ value, total, title, date }) => ({
+      // Two entries on one phase and day would read alike; the hours each one stands at tell them apart.
+      value, total, label: `${title}, ${formatDate(date)}${total != null ? `, ${formatHours(total)}` : ''}`,
+    }))
+    : lines.map((l) => ({ value: l.id, label: l.title, total: l.hours.reduce((a, h) => a + h, 0) }));
+  const corrOptions = corrEntries.map(({ value, label }) => ({ value, label }));
+  const corrTotal = corrEntries.find((o) => o.value === corrLine)?.total ?? null;
+  const nothingToCorrect = corrEntries.length === 0;
   const timerStart = () => {
     if (!live) { timer.start(); return; }
     const l = lines.find((x) => clsOf(metaOf(x.id)) && x.state !== 'locked');
@@ -147,7 +182,7 @@ export function MyTimeScreen() {
   };
   const timerStop = () => {
     if (!live) { timer.stop(); return; }
-    stopTimer().then(() => { timer.stop(); retry(); }, (e) => {
+    stopTimer().then(() => { timer.stop(); }, (e) => {
       // A timer that ran past a day, or whose day is full, asks for the hours instead of failing (as the top bar does).
       const ask = timerNeedsHours(e);
       if (ask) setStopAsk(ask); else toast({ variant: 'danger', message: failureMessage(e) });
@@ -213,21 +248,33 @@ export function MyTimeScreen() {
       </Sheet>
       <Sheet
         open={correcting} onClose={() => setCorrecting(false)} title="Request correction" description={data?.range} dirty={corrReason !== ''}
-        footer={<><Button variant="ghost" onClick={() => setCorrecting(false)}>Cancel</Button><Button variant="primary" onClick={saveCorrection}>Send request</Button></>}
+        footer={nothingToCorrect
+          ? <Button variant="primary" onClick={() => setCorrecting(false)}>Close</Button>
+          : <><Button variant="ghost" onClick={() => setCorrecting(false)}>Cancel</Button><Button variant="primary" onClick={saveCorrection}>Send request</Button></>}
       >
-        <Form onSubmit={(e) => { e.preventDefault(); saveCorrection(); }}>
-          <FormSection>
-            <Select label={isLive ? 'Entry' : 'Line'} options={corrOptions} value={corrLine} onChange={setCorrLine} />
-            <DurationField label="Correct duration (h:mm)" minutes={corrMinutes} onChange={setCorrMinutes} error={tried && !corrMinutes ? 'Enter the correct time' : undefined} />
-            <TextArea label="Reason" rows={3} value={corrReason} onChange={(e) => setCorrReason(e.target.value)} error={tried && !corrReason.trim() ? 'Say what changed' : undefined} />
-          </FormSection>
-        </Form>
+        {nothingToCorrect ? (
+          <InlineAlert variant="info" title="Nothing here is approved yet">
+            A correction changes time that is already approved. This week is still with your approver. If something is wrong, ask them to return it; then change the hours and submit again.
+          </InlineAlert>
+        ) : (
+          <Form onSubmit={(e) => { e.preventDefault(); saveCorrection(); }}>
+            <FormSection>
+              <Select label={isLive ? 'Approved entry' : 'Line'} options={corrOptions} value={corrLine} onChange={setCorrLine} />
+              <DurationField
+                label="Corrected total (h:mm)" minutes={corrMinutes} onChange={setCorrMinutes}
+                helper={corrTotal != null ? `Now ${formatHours(corrTotal)} for this work. Enter what the total should be, not the difference.` : 'Enter what the total should be, not the difference.'}
+                error={tried && corrMinutes == null ? 'Enter the corrected total' : undefined}
+              />
+              <TextArea label="Reason" rows={3} value={corrReason} onChange={(e) => setCorrReason(e.target.value)} error={tried && !corrReason.trim() ? 'Say what changed' : undefined} />
+            </FormSection>
+          </Form>
+        )}
       </Sheet>
       {stopAsk && (
         <StopTimerSheet
           ask={stopAsk}
           onClose={() => setStopAsk(null)}
-          onStopped={(message) => { setStopAsk(null); timer.stop(); retry(); toast({ variant: 'success', message }); }}
+          onStopped={(message) => { setStopAsk(null); timer.stop(); toast({ variant: 'success', message }); }}
         />
       )}
     </div>

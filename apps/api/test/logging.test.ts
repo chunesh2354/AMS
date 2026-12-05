@@ -6,7 +6,7 @@ import { buildApp } from '../src/app';
 import { scrubUrl } from '../src/http/logging';
 import { PASSWORD } from './helpers';
 
-const PORT = 54331;
+const PORT = Number(process.env.AMS_TEST_PG_PORT ?? 54331);
 
 /** A test logger stream: every JSON line the app writes. */
 function capture() {

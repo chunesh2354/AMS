@@ -1,0 +1,25 @@
+/* "This week" on the studio Overview (overview-week.tsx). Layout only; colours come from tokens.css. */
+.ov-week { margin-bottom: var(--s-4); }
+.ov-week__groups {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--s-8) var(--s-12);
+  margin-top: var(--s-4);
+}
+.ov-week__group { display: flex; flex-direction: column; min-width: 0; }
+.ov-week__title {
+  display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-3);
+  margin: 0; padding-bottom: var(--s-2); border-bottom: 1px solid var(--line);
+  font: var(--text-body); font-weight: 500; color: var(--ink-1);
+}
+.ov-week__count { font: var(--text-body-sm); color: var(--ink-2); }
+.ov-week__list { margin: 0; padding: 0; list-style: none; }
+.ov-week__item {
+  display: flex; align-items: flex-start; gap: var(--s-3);
+  padding: var(--s-3) 0; border-bottom: 1px solid var(--line);
+}
+.ov-week__item > .dot-only { flex: none; margin-top: 7px; }
+.ov-week__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ov-week__name { font: var(--text-body); color: var(--ink-1); overflow-wrap: anywhere; }
+a.ov-week__name { text-decoration: none; }
+a.ov-week__name:hover { text-decoration: underline; text-underline-offset: 3px; }
+.ov-week__more { margin-top: var(--s-2); padding: 0; border: 0; background: none; cursor: pointer; }
+.ov-week__clear { margin: var(--s-4) 0 0; }

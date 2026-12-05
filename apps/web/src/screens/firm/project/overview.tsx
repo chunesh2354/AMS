@@ -19,6 +19,8 @@ import { Skeleton } from '../../../ui/Skeleton';
 import { formatGrouped, formatINR, formatPercent } from '../../../ui/format';
 import { TODAY } from '../../../mock/studio-meridian';
 import { GoTo } from '../../shared/go-to';
+import { ProjectDetailsPanel } from './project-details';
+import { OpenSubmissionsPanel } from './statutory';
 
 export function ProjectOverviewScreen() {
   return isLive ? <LiveProjectOverview /> : <MockProjectOverview />;
@@ -163,6 +165,8 @@ function LiveProjectOverview() {
       </div>
       {dated.length > 0 && <GanttStrip today={todayIso(zone)} phases={dated} />}
       <DataTable label="Phases" columns={columns} rows={p.phases} rowKey={(x) => x.id} density="dense" columnPicker />
+      <ProjectDetailsPanel code={p.code} />
+      <OpenSubmissionsPanel code={p.code} />
     </>
   );
 }

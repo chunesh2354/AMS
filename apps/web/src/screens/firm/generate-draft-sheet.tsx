@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { createDraft } from '../../api/live/billing';
 import { failureMessage } from '../../api/live';
+import { useFirmTimeZone } from '../../app/session';
 import { Select } from '../../ui/Select';
 import { InlineAlert } from '../../ui/InlineAlert';
 import { type Person, type ReadyItem } from '../../api';
@@ -82,6 +83,7 @@ export function GenerateDraftSheet({ open, onClose, items, excess, people }: { o
 /** Live mode: pick a project with ready lines, POST /billing/drafts. One Idempotency-Key per opening. */
 export function LiveGenerateDraftSheet({ open, onClose, items, onCreated }: { open: boolean; onClose: () => void; items: ReadyItem[]; onCreated: (draftNo: string) => void }) {
   const toast = useToast();
+  const timeZone = useFirmTimeZone();
   const [project, setProject] = useState<string | null>(null);
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -96,7 +98,8 @@ export function LiveGenerateDraftSheet({ open, onClose, items, onCreated }: { op
     if (!project) { setTried(true); return; }
     setBusy(true); setError(null);
     try {
-      const d = await createDraft(project, key);
+      // Cutoff: today in the studio's timezone (not the UTC date).
+      const d = await createDraft(project, key, { timeZone });
       toast({ variant: 'success', message: `${d.draft_no} created for ${project}.` });
       onCreated(d.draft_no); onClose();
     } catch (e) { setError(failureMessage(e)); } finally { setBusy(false); }

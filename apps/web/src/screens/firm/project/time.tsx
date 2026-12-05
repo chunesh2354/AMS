@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { getProjectTime, personName, type TimeRow } from '../../../api';
 import { isLive } from '../../../api/live';
 import { getProjectTimeLive, isForbidden, type LiveProjectTimeRow } from '../../../api/live/project-tabs';
+import { TIME_CHANGED } from '../../../api/live/time';
 import { useResource } from '../../../api/useResource';
 import { Avatar } from '../../../ui/Avatar';
 import { Button } from '../../../ui/Button';
@@ -25,6 +26,12 @@ export function ProjectTimeScreen() {
     [id],
   );
   const state = denied ? 'denied' : loadState;
+  // Time logged from the Log time sheet (or the top-bar timer) on this page shows without a reload.
+  useEffect(() => {
+    if (!isLive) return undefined;
+    window.addEventListener(TIME_CHANGED, retry);
+    return () => window.removeEventListener(TIME_CHANGED, retry);
+  }, [retry]);
   // Live rows carry the server's name; the sample people list only knows the demo studio.
   const nameOf = (r: TimeRow) => (isLive ? (r as LiveProjectTimeRow).personName : personName(r.personId));
   const names = new Map((data ?? []).map((r) => [r.personId, nameOf(r)]));

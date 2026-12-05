@@ -153,6 +153,11 @@ export function useSession() {
   return s;
 }
 
+/** The studio's time zone from GET /me (live), or undefined (mock, or outside a session): callers fall back to Asia/Kolkata. */
+export function useFirmTimeZone(): string | undefined {
+  return useContext(Ctx)?.viewer.firm?.timezone;
+}
+
 export type Timer = { running: boolean; elapsed: number; context: string; start: (context?: string) => void; stop: () => void };
 const TimerCtx = createContext<Timer | null>(null);
 

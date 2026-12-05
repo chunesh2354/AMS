@@ -50,9 +50,9 @@ describe('GET /projects/:code: phase fields and permissions', () => {
     const p = await view('PRJ-01', 'P02');
     const cd = p.phases.find((x: any) => x.code === 'CD');
     expect(cd).toMatchObject({ status: 'In progress', start_date: '2026-02-02', end_date: '2026-11-27', budget_hours: '140.00', owner: { id: f.id('P04'), ref_code: 'P04', name: 'Rohan Shetty' } });
-    expect(Object.keys(cd).sort()).toEqual(['actual_hours', 'budget_hours', 'delivery_progress_pct', 'end_date', 'etc_hours', 'fee', 'forecast_hours', 'id', 'code', 'name', 'owner', 'start_date', 'status'].sort());
+    expect(Object.keys(cd).sort()).toEqual(['actual_hours', 'budget_hours', 'delivery_progress_pct', 'end_date', 'etc_hours', 'fee', 'forecast_hours', 'id', 'code', 'name', 'owner', 'start_date', 'status', 'opening_hours', 'opening_billed'].sort());
     expect(Object.keys(cd.owner).sort()).toEqual(['id', 'name', 'ref_code']);
-    expect(Object.keys(p).sort()).toEqual(['client', 'client_id', 'code', 'contract', 'contribution', 'delivery_progress_pct', 'entitlement', 'hold_reason', 'hours', 'id', 'labour_cost', 'name', 'permissions', 'phases', 'pm', 'status'].sort());
+    expect(Object.keys(p).sort()).toEqual(['client', 'client_id', 'code', 'contract', 'contribution', 'delivery_progress_pct', 'entitlement', 'hold_reason', 'hours', 'id', 'labour_cost', 'name', 'opening', 'permissions', 'phases', 'pm', 'status'].sort());
     expect(p).toMatchObject({ status: 'Active', hold_reason: null });
     expect(p.permissions).toEqual({ edit_phases: true, change_status: true, archive: false });
     expect((await view('PRJ-03', 'P02'))).toMatchObject({ status: 'On hold', hold_reason: 'Client funding, allocations retained' });

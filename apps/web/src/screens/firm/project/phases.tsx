@@ -140,6 +140,16 @@ function EditPhaseSheet({ phase, onClose, onSave, people }: { phase: Phase | nul
   );
 }
 
+/** One line under the live table when the project came in running: what its actuals and billing already include. */
+function OpeningNote({ phases, asOf }: { phases: LivePhase[]; asOf: string | null }) {
+  const h = phases.reduce((s, p) => s + (p.openingHours ?? 0), 0);
+  const fenced = phases.some((p) => !Number.isFinite(p.openingBilled ?? 0));
+  const billed = fenced ? 0 : phases.reduce((s, p) => s + (p.openingBilled ?? 0), 0);
+  if (!h && !billed) return null;
+  const parts = [h ? `${formatGrouped(h)} h of actual hours` : null, billed ? `${formatINR(billed)} billed` : null].filter(Boolean);
+  return <p className="t-body-sm ink-2">Includes {parts.join(' and ')} from before Practice{asOf ? `, as of ${longDate(asOf)}` : ''}.</p>;
+}
+
 export function ProjectPhasesScreen() {
   const { id = '' } = useParams();
   const { viewer } = useSession();
@@ -157,6 +167,9 @@ export function ProjectPhasesScreen() {
   const live = isLive ? (project as ProjectTabView | null) : null;
   // The server decides who may change phases; an older server that does not say offers nothing.
   const canEdit = !isLive || !!live?.live.permissions.edit_phases;
+  // Opening balances (moving in): projects.create or the project's PM, decided by the server.
+  const opening = live?.live.opening;
+  const canEditOpening = !!opening?.editable;
   const members = useResource(() => (isLive && canEdit ? listProjectMembers(id).catch(() => []) : noMembers()), [id, canEdit]);
   /**
    * Owner choices: the PM and the project's members (person uuids, as PUT /phases/:id takes them), only those still
@@ -242,15 +255,18 @@ export function ProjectPhasesScreen() {
       <DataTable
         label="Phases" columns={columns} rows={phases} rowKey={(p) => p.id} state={tableState} onRetry={retry} capability="view project phases"
         empty={{ message: 'This project has no phases yet.', action: <GoTo to={`/firm/projects/${id}`}>See project overview</GoTo> }}
-        rowActions={!canEdit ? undefined : (p) => (isLive
-          ? [{ label: 'Edit', onSelect: () => setEditing(p) }, ...(p.status !== 'Complete' ? [{ label: 'Mark complete', onSelect: () => { void markComplete(p); } }] : [])]
+        rowActions={!canEdit && !canEditOpening ? undefined : (p) => (isLive
+          ? (canEdit
+            ? [{ label: 'Edit', onSelect: () => setEditing(p) }, ...(p.status !== 'Complete' ? [{ label: 'Mark complete', onSelect: () => { void markComplete(p); } }] : [])]
+            : [{ label: 'Opening balances', onSelect: () => setEditing(p) }])
           : [{ label: 'Edit', onSelect: () => setEditing(p) }, { label: 'Budget revision', onSelect: () => setRevising({ open: true, id: p.id }) }])}
       />
       {note && <p className="t-body-sm ink-2">{note}</p>}
+      {state === 'ready' && live && <OpeningNote phases={live.phases} asOf={opening?.asOf ?? null} />}
       </section>
       {!isLive && <BudgetRevisionSheet phases={phases} open={revising.open} initial={revising.id} onClose={() => setRevising({ open: false, id: null })} />}
       {isLive
-        ? <LiveEditPhaseSheet phase={editing as LivePhase | null} team={team} today={today} onClose={() => setEditing(null)} onSaved={retry} />
+        ? <LiveEditPhaseSheet phase={editing as LivePhase | null} team={team} today={today} onClose={() => setEditing(null)} onSaved={retry} opening={opening} phaseEditable={canEdit} />
         : (
           <EditPhaseSheet
             phase={editing} onClose={() => setEditing(null)}

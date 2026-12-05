@@ -2,6 +2,7 @@ import { apiFetch, isRestricted, rupees, type ListResponse, type LiveMoney, type
 import type { BillingDraft, NteException, ReadyItem } from '../types';
 import type { Status } from '../../ui/status-colors';
 import { RESTRICTED } from '../../ui/DataTable';
+import { todayIn } from './time';
 
 type M = LiveMoney | Restricted | null;
 type Proj = { id: string; code: string; name: string };
@@ -87,8 +88,12 @@ export const liveAccounting = async () => mapAccounting(await apiFetch<LiveInteg
 
 // ---- Actions ----
 const act = (id: string, verb: string, body: unknown = {}, idempotencyKey?: string) => apiFetch<Record<string, unknown>>(`/billing/drafts/${encodeURIComponent(id)}/${verb}`, { method: 'POST', body, idempotencyKey });
-export const createDraft = (project: string, idempotencyKey: string, cutoffDate = new Date().toISOString().slice(0, 10)) =>
-  apiFetch<LiveDraftRaw>('/billing/drafts', { method: 'POST', body: { project, cutoff_date: cutoffDate }, idempotencyKey });
+/**
+ * POST /billing/drafts. The cutoff defaults to today in the studio's timezone (`timeZone`, from GET /me), never the UTC
+ * date: between midnight and 05:30 in Bengaluru the UTC date is still yesterday and would leave today's time out.
+ */
+export const createDraft = (project: string, idempotencyKey: string, opts: { timeZone?: string; cutoffDate?: string } = {}) =>
+  apiFetch<LiveDraftRaw>('/billing/drafts', { method: 'POST', body: { project, cutoff_date: opts.cutoffDate ?? todayIn(opts.timeZone) }, idempotencyKey });
 export const sendForReview = (id: string) => act(id, 'review');
 export const pmConfirm = (id: string) => act(id, 'pm-confirm');
 export const rejectDraft = (id: string, reason: string) => act(id, 'reject', { reason });

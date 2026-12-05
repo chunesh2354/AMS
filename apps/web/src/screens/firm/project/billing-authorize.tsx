@@ -108,12 +108,14 @@ export function FeeAuthorizationPanel({ code, showMoney, mayPrepare, onChanged }
             const input = levels[p.phase_id] ?? '';
             const pct = nextLevel(input, p.authorized_percent);
             const fee = feeOf(p);
-            const release = pct != null && fee != null ? Math.round(fee * (pct - p.authorized_percent)) / 100 : null;
+            // Entitlement is the authorized level or what was billed before Practice, whichever is higher (as the server counts it).
+            const opening = p.opening_billed == null || isRestricted(p.opening_billed) ? 0 : rupees(p.opening_billed) ?? 0;
+            const release = pct != null && fee != null ? Math.max(0, Math.max(Math.round(fee * pct) / 100, opening) - Math.max(Math.round(fee * p.authorized_percent) / 100, opening)) : null;
             return (
               <div key={p.phase_id} role="listitem" className="toolbar toolbar--between">
                 <span>
                   <span className="t-body">{p.name}</span>{' '}
-                  <span className="t-caption ink-2">Fee {inr(p.fee)}. Authorized <span className="t-numeric">{p.authorized_percent}%</span>.</span>
+                  <span className="t-caption ink-2">Fee {inr(p.fee)}. Authorized <span className="t-numeric">{p.authorized_percent}%</span>.{opening > 0 && <> Billed before Practice {inr(p.opening_billed!)}.</>}</span>
                 </span>
                 {plan.can_authorize && p.authorized_percent < 100 && (
                   <span className="toolbar">

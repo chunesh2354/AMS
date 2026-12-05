@@ -28,6 +28,7 @@ import { formatDate } from '../../../ui/format';
 import { NumberField } from '../../../ui/NumberField';
 import { LiveTaskDetailSections } from '../../shared/task-sheet';
 import { ProjectTeamPanel } from './staffing';
+import { TaskSubmissionPicker } from './statutory';
 
 const STATUS_OPTIONS = TASK_STATUSES.map((s) => ({ value: s, label: s }));
 const PRIORITY_OPTIONS = TASK_PRIORITIES.map((p) => ({ value: p, label: p }));
@@ -42,6 +43,7 @@ function TaskCard({ task }: { task: LiveTask }) {
     <>
       <span className="bcard__title">{task.title}</span>
       <span className="t-caption ink-2">{phaseLabel(task)}</span>
+      {task.waiting_for && <span className="t-caption ink-2">{task.waiting_for}</span>}
       <span className="bcard__meta">
         <span className="prio t-caption ink-2" role="img" aria-label={`${task.priority} priority`}>{task.priority}</span>
         {task.due_date && <span className="t-numeric ink-2">{formatDate(task.due_date)}</span>}
@@ -101,7 +103,10 @@ export function LiveProjectTasksScreen() {
   const blocked = top.filter((t) => t.status === 'Blocked').length;
   const addButton = canPlan ? <Button variant="primary" onClick={() => setEditing('new')}>New task</Button> : undefined;
   const columns: Column<LiveTask>[] = [
-    { key: 'title', header: 'Task', value: (t) => t.title, sortable: true },
+    {
+      key: 'title', header: 'Task', value: (t) => t.title, sortable: true,
+      render: (t) => (t.waiting_for ? <span style={{ display: 'flex', flexDirection: 'column' }}><span>{t.title}</span><span className="t-caption ink-2">{t.waiting_for}</span></span> : t.title),
+    },
     { key: 'assignee', header: 'Assignee', type: 'person', value: (t) => t.assignee?.name ?? 'Unassigned', sortable: true },
     ...(group === 'status' ? [{ key: 'phase', header: 'Phase', value: (t: LiveTask) => phaseLabel(t), sortable: true }] : []),
     { key: 'due', header: 'Due', type: 'date', value: (t) => t.due_date ?? '', render: (t) => (t.due_date ? formatDate(t.due_date) : <span className="ink-3">None</span>), sortable: true },
@@ -170,8 +175,8 @@ export function TaskSheet({ code, task, canPlan, teamVersion, onClose, onSaved, 
   const isNew = task === 'new';
   const existing = task && task !== 'new' ? task : null;
   const planner = isNew ? canPlan : !!existing?.can_edit;
-  type FormState = { title: string; phase: string | null; assignee: string | null; start: string | null; due: string | null; estimate: string; priority: TaskPriority; status: TaskStatus; description: string };
-  const blank: FormState = { title: '', phase: null, assignee: null, start: null, due: null, estimate: '', priority: 'Normal', status: 'To do', description: '' };
+  type FormState = { title: string; phase: string | null; assignee: string | null; start: string | null; due: string | null; estimate: string; priority: TaskPriority; status: TaskStatus; description: string; waitingOn: string | null };
+  const blank: FormState = { title: '', phase: null, assignee: null, start: null, due: null, estimate: '', priority: 'Normal', status: 'To do', description: '', waitingOn: null };
   const [form, setForm] = useState<FormState>(blank);
   const [note, setNote] = useState('');
   const [detail, setDetail] = useState<LiveTaskDetail | null>(null);
@@ -192,6 +197,7 @@ export function TaskSheet({ code, task, canPlan, teamVersion, onClose, onSaved, 
       ? {
         title: existing.title, phase: existing.phase?.id ?? null, assignee: existing.assignee?.id ?? null, start: existing.start_date ?? null, due: existing.due_date,
         estimate: existing.estimate_hours != null ? String(Number(existing.estimate_hours)) : '', priority: existing.priority, status: existing.status, description: existing.description ?? '',
+        waitingOn: existing.blocked_by_submission?.id ?? null,
       }
       : blank);
     if (existing) getTask(existing.id).then((d) => { if (live) setDetail(d); }, () => {});
@@ -239,6 +245,8 @@ export function TaskSheet({ code, task, canPlan, teamVersion, onClose, onSaved, 
           ...(isNew ? (form.start ? { start_date: form.start } : {}) : form.start !== (existing!.start_date ?? null) ? { start_date: form.start } : {}),
           ...(isNew ? (estimate != null ? { estimate_hours: estimate } : {}) : estimate !== (existing!.estimate_hours != null ? Number(existing!.estimate_hours) : null) ? { estimate_hours: estimate } : {}),
           description: form.description.trim() || null, status: form.status, ...(joining ? { add_to_team: true } : {}),
+          // Sent only when set or changed, so a save that leaves it alone does not touch it.
+          ...(isNew ? (form.waitingOn ? { blocked_by_submission_id: form.waitingOn } : {}) : form.waitingOn !== (existing!.blocked_by_submission?.id ?? null) ? { blocked_by_submission_id: form.waitingOn } : {}),
         };
         if (note.trim()) body.note = note.trim();
       } else {
@@ -293,6 +301,7 @@ export function TaskSheet({ code, task, canPlan, teamVersion, onClose, onSaved, 
               <NumberField label="Estimate (hours)" value={form.estimate} onChange={(e) => set('estimate', e.target.value)} error={tried ? estimateError : undefined} helper="Optional" />
               <Select label="Priority" options={PRIORITY_OPTIONS} value={form.priority} onChange={(v) => set('priority', v as TaskPriority)} />
               <Select label="Status" options={STATUS_OPTIONS} value={form.status} onChange={(v) => set('status', v as TaskStatus)} />
+              <TaskSubmissionPicker code={code} value={form.waitingOn} onChange={(v) => set('waitingOn', v)} />
               <TextArea label="Description" rows={3} value={form.description} onChange={(e) => set('description', e.target.value)} maxLength={4000} />
             </FormSection>
           )
@@ -302,6 +311,7 @@ export function TaskSheet({ code, task, canPlan, teamVersion, onClose, onSaved, 
                 <dt>Assignee</dt><dd>{existing?.assignee?.name ?? 'Unassigned'}</dd>
                 <dt>Due</dt><dd>{existing?.due_date ? formatDate(existing.due_date) : 'None'}</dd>
                 <dt>Priority</dt><dd>{existing?.priority}</dd>
+                {existing?.waiting_for && <><dt>Waiting</dt><dd>{existing.waiting_for}</dd></>}
                 {!canStatus && <><dt>Status</dt><dd>{existing && <TaskStatusChip status={existing.status} />}</dd></>}
               </dl>
               {existing?.description && <p className="t-body-sm">{existing.description}</p>}

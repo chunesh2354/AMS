@@ -10,7 +10,7 @@ import { freshApp, PASSWORD, type Fresh } from './helpers';
 
 /** Migration 009: the platform admin manages the people inside every studio. */
 
-const TEST_PORT = 54331;
+const TEST_PORT = Number(process.env.AMS_TEST_PG_PORT ?? 54331);
 const PERSON_KEYS = ['account_types', 'id', 'invitation_state', 'job_title', 'last_sign_in_at', 'login_state', 'name', 'work_email'];
 /** Keys that would mean projects, money, time or secrets crossed to the platform side. */
 const FORBIDDEN_KEY = /project|amount|rate|invoice|hours|time_entry|timesheet|budget|fee|cost|margin|client|leave|password|hash|salary|phase/i;

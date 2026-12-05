@@ -33,7 +33,7 @@ function percentOf(v: unknown): number {
 /** Phases with their fixed-fee allocation and every authorized level, plus the milestone schedule. */
 async function feePlan(tx: Tx, projectId: string) {
   const phases = (await tx.query(
-    `select ph.id as phase_id, ph.code, ph.name, a.id as allocation_id, a.amount, c.billing_method, c.name as component
+    `select ph.id as phase_id, ph.code, ph.name, ph.opening_billed, a.id as allocation_id, a.amount, c.billing_method, c.name as component
      from phase ph left join phase_fee_allocation a on a.phase_id = ph.id
        and a.fee_component_id = (select c2.id from fee_component c2 join phase_fee_allocation a2 on a2.fee_component_id = c2.id where a2.phase_id = ph.id order by (c2.billing_method in ('fixed_percent','fixed_milestone')) desc, c2.created_at limit 1)
      left join fee_component c on c.id = a.fee_component_id
@@ -55,7 +55,7 @@ async function feePlan(tx: Tx, projectId: string) {
       const levels = auths.filter((x) => x.phase_fee_allocation_id === r.allocation_id);
       return {
         phase_id: r.phase_id, code: r.code, name: r.name, component: r.component, billing_method: r.billing_method,
-        fee: money(r.amount ?? 0), fixed: FIXED.includes(r.billing_method),
+        fee: money(r.amount ?? 0), opening_billed: money(r.opening_billed ?? 0), fixed: FIXED.includes(r.billing_method),
         authorized_percent: levels.length ? Number(levels[levels.length - 1].cumulative_percent) : 0,
         authorizations: levels.map((x) => ({ id: x.id, cumulative_percent: Number(x.cumulative_percent), note: x.note, authorized_at: x.authorized_at, authorized_by: x.authorized_by })),
       };
@@ -123,7 +123,11 @@ export function feeAuthorizationRoutes({ get, post }: Api) {
       : c.basis_amount != null && c.fee_percent != null ? percentFee(toPaise(c.basis_amount), c.fee_percent) : null;
     if (fee != null) {
       const scheduled = toPaise((await tx.query('select coalesce(sum(amount),0) v from billing_milestone where fee_component_id = $1', [c.id])).rows[0].v);
-      const remaining = fee - scheduled;
+      // Fees invoiced before Practice on this fee's phases (opening_billed, 016) are already billed: nothing schedules them again.
+      const opening = toPaise((await tx.query(
+        'select coalesce(sum(ph.opening_billed),0) v from phase ph join phase_fee_allocation a on a.phase_id = ph.id where a.fee_component_id = $1', [c.id],
+      )).rows[0].v);
+      const remaining = fee - scheduled - opening;
       if (toPaise(amount) > remaining) {
         throw ruleError('F13', `Milestones would add up to more than the fee. ${fromPaise(Math.max(0, remaining))} of ${fromPaise(fee)} is left to schedule.`, [{ field: 'amount', code: 'over_fee', remaining: fromPaise(Math.max(0, remaining)) }]);
       }

@@ -202,7 +202,7 @@ function Shell({ iface }: { iface: 'firm' | 'team' }) {
                 state={timer.running ? 'running' : 'idle'}
                 elapsedSeconds={timer.elapsed}
                 context={timer.context}
-                onStart={isLive ? () => openLogTime() : () => timer.start()}
+                onStart={isLive ? () => openLogTime({ mode: 'timer' }) : () => timer.start()}
                 onStop={isLive ? stopLive : timer.stop}
               />
             }

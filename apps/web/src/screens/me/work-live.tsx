@@ -103,6 +103,7 @@ export function MyTasksPanel() {
                         <button type="button" className="taskline__open" onClick={() => setOpen(t)}>
                           <span className="taskline__title">{t.title}</span>
                           <span className="t-caption ink-2">{t.project.code} · {phaseLabel(t)}{t.due_date ? <> · <span className="taskline__due">{formatDate(t.due_date)}</span></> : null}</span>
+                          {t.waiting_for && <span className="t-caption ink-2">{t.waiting_for}</span>}
                         </button>
                         <span className="taskline__meta">
                           <span className="t-caption ink-2" role="img" aria-label={`${t.priority} priority`}>{t.priority}</span>

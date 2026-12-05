@@ -3,7 +3,7 @@ import pg from 'pg';
 import { appUrl, ownerUrl } from '../src/dev/db';
 import { buildApp } from '../src/app';
 
-const PORT = 54331;
+const PORT = Number(process.env.AMS_TEST_PG_PORT ?? 54331);
 export const PASSWORD = 'meridian-demo-2026';
 
 export type Res = { status: number; body: any };

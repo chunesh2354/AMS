@@ -4,7 +4,8 @@ import type { Status } from '../../ui/status-colors';
 import { apiFetch, hoursOf, type ListResponse, type Restricted } from '../live';
 
 /** Shapes returned by apps/api/src/modules/time.ts and projects.ts. */
-export type ApiTimeEntry = { id: string; service_date: string; duration_hours: string | Restricted | null; approval_state: string; billing_state: string };
+/** total_hours: on an Approved entry, the hours its work stands at across its correction chain (what a correction replaces). */
+export type ApiTimeEntry = { id: string; service_date: string; duration_hours: string | Restricted | null; approval_state: string; billing_state: string; total_hours?: string | null };
 export type ApiTimeLine = {
   key: string; phase_id: string | null; internal_category_id: string | null; title: string; subtitle: string;
   hours: (number | null)[]; entries: ApiTimeEntry[]; reason: string | null; state: 'open' | 'locked' | 'returned' | 'unclassified';
@@ -78,21 +79,35 @@ export function classification(value: string): { phase_id?: string; internal_cat
   return value.startsWith('cat:') ? { internal_category_id: value.slice(4) } : { phase_id: value };
 }
 
+/**
+ * Time was written (logged, a cell edited, a timer started or stopped, a correction or a submit). My time and the
+ * project Time tab listen and read again, so a save from the Log time sheet or the top-bar timer shows without a reload.
+ */
+export const TIME_CHANGED = 'ams:time-changed';
+export const announceTimeChanged = () => window.dispatchEvent(new Event(TIME_CHANGED));
+/** Resolves as the write did, announcing the change once it succeeded. */
+export const announcing = <T>(write: Promise<T>): Promise<T> => write.then((r) => { announceTimeChanged(); return r; });
+
 export const getMyTime = async (offset: number) => mapMyTime(await apiFetch<ApiMyTime>(`/me/time?period=${periodFor(offset)}`), offset);
+/**
+ * The Log time picker: GET /me/time/options lists only projects the person can log on (on the team, the PM or the
+ * principal; not Archived; no Cancelled phase), so a principal or finance user is not offered a project the API refuses.
+ */
 export async function getPhaseOptions(): Promise<ProjectPhaseOption[]> {
-  const [p, c] = await Promise.all([apiFetch<ListResponse<ApiProjectLite>>('/projects'), apiFetch<ListResponse<ApiCategory>>('/internal-categories')]);
+  const [p, c] = await Promise.all([apiFetch<ListResponse<ApiProjectLite>>('/me/time/options'), apiFetch<ListResponse<ApiCategory>>('/internal-categories')]);
   return phaseOptions(p.data, c.data);
 }
 export const putCell = (body: { service_date: string; duration_hours: number; phase_id?: string; internal_category_id?: string; entry_id?: string }) =>
-  apiFetch<{ ok: true }>('/me/time/cell', { method: 'PUT', body });
-export const submitWeek = (period: string) => apiFetch<{ status: string; approval_request_ids: string[] }>(`/timesheets/${period}/submit`, { method: 'POST', body: {} });
-export const correctEntry = (id: string, body: { duration_hours: number; reason: string }) => apiFetch<{ id: string }>(`/time-entries/${id}/correct`, { method: 'POST', body });
+  announcing(apiFetch<{ ok: true }>('/me/time/cell', { method: 'PUT', body }));
+export const submitWeek = (period: string) => announcing(apiFetch<{ status: string; approval_request_ids: string[] }>(`/timesheets/${period}/submit`, { method: 'POST', body: {} }));
+/** POST /time-entries/:id/correct. duration_hours is the corrected TOTAL for the work, not a difference. */
+export const correctEntry = (id: string, body: { duration_hours: number; reason: string }) => announcing(apiFetch<{ id: string | null }>(`/time-entries/${id}/correct`, { method: 'POST', body }));
 export const logEntry = (body: { service_date: string; duration_hours: number; note?: string; phase_id?: string; internal_category_id?: string }) =>
-  apiFetch<{ id: string }>('/time-entries', { method: 'POST', body });
-export const startTimer = (cls: { phase_id?: string; internal_category_id?: string }) => apiFetch<{ id: string }>('/timers/start', { method: 'POST', body: cls });
+  announcing(apiFetch<{ id: string }>('/time-entries', { method: 'POST', body }));
+export const startTimer = (cls: { phase_id?: string; internal_category_id?: string }) => announcing(apiFetch<{ id: string }>('/timers/start', { method: 'POST', body: cls }));
 /** POST /timers/stop. With no options the elapsed time is logged; a long or over-full timer comes back 409 TIMER_NEEDS_HOURS. */
 export const stopTimer = (opts: { duration_hours?: number; discard?: boolean } = {}) =>
-  apiFetch<{ time_entry_id: string | null; duration_hours: string; discarded?: boolean }>('/timers/stop', { method: 'POST', body: opts });
+  announcing(apiFetch<{ time_entry_id: string | null; duration_hours: string; discarded?: boolean }>('/timers/stop', { method: 'POST', body: opts }));
 
 /** ISO date of grid column `c` in the period starting `period`. */
 export const cellDate = (period: string, c: number) => iso(new Date(parse(period).getTime() + c * 86400000));

@@ -170,8 +170,17 @@ export type AllocationRow = {
   updated_at: Date | null;
 };
 
-/** Allocations of the draft plan or the published one, in weeks [fromWeek, toWeek] (Mondays, both included). */
-export async function loadAllocations(tx: Tx, view: PlanView, f: { fromWeek: string; toWeek: string; personIds?: string[]; projectIds?: string[]; unassignedOnly?: boolean; ids?: string[] }): Promise<AllocationRow[]> {
+/**
+ * SQL test for "this allocation counts": allocations of Archived projects stop counting in the load, the workload grid,
+ * conflicts and the overallocation check (On hold keeps them until they are released). `alias` is the allocation row.
+ */
+export const COUNTS_IN_LOAD = (alias: string) => `not exists (select 1 from project ax where ax.id = ${alias}.project_id and ax.status = 'Archived')`;
+
+/**
+ * Allocations of the draft plan or the published one, in weeks [fromWeek, toWeek] (Mondays, both included). Allocations
+ * of Archived projects are left out unless includeArchived (an allocation looked up by id, or a project's own listing).
+ */
+export async function loadAllocations(tx: Tx, view: PlanView, f: { fromWeek: string; toWeek: string; personIds?: string[]; projectIds?: string[]; unassignedOnly?: boolean; ids?: string[]; includeArchived?: boolean }): Promise<AllocationRow[]> {
   const t = view === 'draft'
     ? { table: 'allocation', id: 'a.id', reason: 'a.overallocation_reason', updated: 'a.updated_at' }
     : { table: 'allocation_published', id: 'a.allocation_id', reason: 'null::text', updated: 'a.updated_at' };
@@ -185,8 +194,9 @@ export async function loadAllocations(tx: Tx, view: PlanView, f: { fromWeek: str
        and ($4::uuid[] is null or a.project_id = any($4))
        and (not $5::boolean or a.person_id is null)
        and ($6::uuid[] is null or ${t.id} = any($6))
+       and ($7::boolean or pr.status <> 'Archived')
      order by a.week_start, pr.code, ph.sort_order nulls first, pe.ref_code nulls first, ${t.id}`,
-    [f.fromWeek, f.toWeek, f.personIds ?? null, f.projectIds ?? null, !!f.unassignedOnly, f.ids ?? null],
+    [f.fromWeek, f.toWeek, f.personIds ?? null, f.projectIds ?? null, !!f.unassignedOnly, f.ids ?? null, !!f.includeArchived],
   )).rows;
   return rows.map((r) => ({ ...r, hours: Number(r.hours) }));
 }
@@ -212,7 +222,7 @@ export function weekLoad(available: number, allocs: { hours: number; state: stri
 /** A person's confirmed hours in one week of the draft plan, optionally leaving out one allocation (the one being saved). */
 export async function draftConfirmed(tx: Tx, personId: string, week: string, exceptId?: string) {
   return Number((await tx.query(
-    `select coalesce(sum(hours), 0) as h from allocation where person_id = $1 and week_start = $2 and state = 'confirmed' and ($3::uuid is null or id <> $3)`,
+    `select coalesce(sum(hours), 0) as h from allocation a where person_id = $1 and week_start = $2 and state = 'confirmed' and ($3::uuid is null or id <> $3) and ${COUNTS_IN_LOAD('a')}`,
     [personId, week, exceptId ?? null],
   )).rows[0].h);
 }

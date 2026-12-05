@@ -12,5 +12,6 @@ coverage/
 .claude/
 apps/api/.pgdata/
 apps/api/.pgtest/
+apps/api/.pgtest-*/
 exports/
 .env
